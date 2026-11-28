@@ -120,3 +120,19 @@ def test_missing_and_empty_file(tmp_path):
         GremsyT7Telemetry(tmp_path).load_data()
     g = load(tmp_path, b"")
     assert g.data.is_empty() and g.records == {}
+
+
+def test_every_write_is_read_with_its_own_memo(tmp_path):
+    # Each write is its own pickle, whose back-references count from its own
+    # start: with one unpickler for the file, a write unlike the first one
+    # (new names, another order) read objects of the first
+    first = [gimbal_entry(1.0, "SYS_STATUS", load=10, voltage_battery=12000)]
+    later = [
+        gimbal_entry(2.0 + i / 10, "MOUNT_ORIENTATION", roll=0.1, pitch=-i, yaw=3.0)
+        for i in range(5)
+    ]
+    g = load(tmp_path, gimbal_file([first, later, later]))
+    assert g.complete
+    assert g.data.height == 11
+    pitch = g.records["MOUNT_ORIENTATION"]["pitch"].to_list()
+    assert sorted(pitch) == sorted(2 * [-i for i in range(5)])

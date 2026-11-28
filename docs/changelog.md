@@ -211,6 +211,11 @@ All notable changes to PILS are documented here.
   `base_position_source`, `position_notes`)
 
 ### Fixed
+- Gremsy T7 gimbal log (`gimbal_telemetry.bin`): every write is read with
+  an unpickler of its own. With one for the whole file, the back-references
+  of a write resolved to objects of the writes before, and reading stopped
+  as "corrupted" after the first 100 messages; the November 2026 Matrice 400
+  logs are now read whole (about 10 Hz for the whole flight, was 22 messages).
 - Payload files of every campaign load: `pils package --dry-run` packs 274
   of the 275 flights of 2022-2025 (was 156; flight_20251208_1404 has no
   data):

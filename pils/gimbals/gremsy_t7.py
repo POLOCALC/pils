@@ -13,7 +13,6 @@ strings, lists, dicts), so a file that holds anything else is refused.
 
 from __future__ import annotations
 
-import io
 import pickle
 from pathlib import Path
 
@@ -45,16 +44,19 @@ class _PlainUnpickler(pickle.Unpickler):
 def read_entries(file: Path) -> tuple[list[dict], bool]:
     """Read the entries of the file, and whether it ended in a corrupted or partial one.
 
-    A crash in the middle of a write leaves a partial pickle at the end: what
-    precedes it is kept.
+    Each write is a pickle of its own, read with an unpickler of its own (a
+    shared one would resolve a write's back-references to the objects of the
+    writes before). A crash in the middle of a write leaves a partial pickle
+    at the end: what precedes it is kept.
     """
     entries: list[dict] = []
     clean = True
     with file.open("rb") as f:
-        unpickler = _PlainUnpickler(io.BufferedReader(f))
         while True:
+            # One unpickler per write: each write is its own pickle, whose
+            # memo (back-references) starts empty
             try:
-                chunk = unpickler.load()
+                chunk = _PlainUnpickler(f).load()
             except EOFError:
                 break
             except Exception as e:  # corrupted or partial entry: keep what was read
