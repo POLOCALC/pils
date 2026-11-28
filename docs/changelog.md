@@ -21,6 +21,20 @@ All notable changes to PILS are documented here.
   (49) came out as noise, in `pydjirecord` too.
 
 ### Added
+- The payload clock of a Matrice 400 flight with LAGER's telemetry and the
+  flight record (no Litchi): tied to the reference through the drone's
+  attitude, which the telemetry has on the payload computer's clock and the
+  record on the aircraft's time (`offsets["payload_clock"]`, method
+  `drone_attitude`; `Synchronizer.add_payload_clock_tie`,
+  `pils.drones.sources.attitude_rows`). The inclinometer, the other payload
+  sensors, the Alvium camera and the gimbal log take it; before, the payload
+  clock was taken as it was. On the 2026-11-28 flights: -0.09 to -0.28 s
+  (r = 1.000). The gimbal log took the telemetry's offset from its RTK
+  positions, 0.3 s off by their latency.
+- The camera log of November 2026 (`frame_timestamps.log`:
+  `host_time_ns=... camera_time=... frame=...`) is read: the frame times
+  from `host_time_ns` (UNIX time on the payload clock), and `camera_time_s`,
+  the camera's own clock.
 - The RTK solution (record 45) and the positions of record 48 of the flight
   record. A Matrice 400 flight with only its flight record is synchronized to
   the record's 10 Hz track tied to that RTK (`record_track`: RTK latency and

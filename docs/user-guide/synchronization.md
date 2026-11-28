@@ -190,12 +190,30 @@ used) depends on the inclinometer:
   (`method: "none"`, with a warning); in both campaigns with a payload IMU
   the payload clock is within 0.2 s of GPS time.
 
-- **No Litchi gimbal pitch** (no Litchi log, or a log of another flight):
-  an inclinometer stamped by the payload computer (IMX-5, 2022 payload)
-  keeps its time (`offsets["inclinometer"]["method"]: "payload_clock"`,
-  with a warning). The drone's own attitude does not replace Litchi: the
-  payload hangs below the drone and moves differently (correlations of
-  0.1-0.7, with offsets that differ between axes).
+- **No Litchi gimbal pitch, with LAGER's telemetry and the Matrice 400
+  flight record** (`method: "drone_attitude"`): LAGER stamps the drone's
+  attitude (`quaternion` topic: roll, pitch, yaw) with the payload
+  computer's clock, and the flight record has the same attitude on the
+  aircraft's time, whose offset to the reference is its own
+  (`flight_record_gps`, or zero when the record is the drone GPS). Matching
+  the two (roll, pitch and unwrapped yaw together, correlation at least
+  0.9) gives the payload clock's offset
+  (`offsets["payload_clock"]`, with `via`, the offset it goes through). It
+  includes the telemetry's delay to the payload computer (milliseconds).
+  The inclinometer (IMX-5, on the payload clock), the other payload
+  sensors, the Alvium camera and the gimbal log take it. On the four
+  Matrice 400 flights of 2026-11-28 with LAGER, -0.09 to -0.28 s, the same
+  on the three axes within 3 ms (r = 1.000). The telemetry's own offset,
+  found from its RTK positions, is 0.3 s larger: it includes their
+  latency, so it is not used for the payload clock.
+- **No Litchi gimbal pitch otherwise** (no Litchi log, or a log of another
+  flight): an inclinometer stamped by the payload computer (IMX-5, 2022
+  payload) keeps its time (`offsets["inclinometer"]["method"]:
+  "payload_clock"`, with a warning). The inclinometer cannot be matched to
+  the drone's attitude itself: the payload hangs below the drone on its
+  gimbal and moves differently (correlations of 0.1-0.7, with offsets that
+  differ between axes; the gimbal's yaw follows the drone's with a lag of
+  0.1-0.5 s).
 
 #### Without a payload GPS
 
@@ -284,8 +302,10 @@ and the flight record are sources of their own: each has its own offset, found
 by correlating its track with the reference GPS (`offsets["telemetry_gps"]`,
 `offsets["flight_record_gps"]`), and is saved with its own column names (the
 fused and the app's heights have an unknown reference and are not turned into
-`h_ell_m`). The gimbal log is stamped by LAGER with the telemetry's clock and
-takes its offset.
+`h_ell_m`). The gimbal log is stamped by LAGER with the payload computer's
+clock, as the telemetry: it takes the payload clock's offset when the drone's
+attitude ties it (see [Payload Clock](#step-4-payload-clock)), else the
+telemetry's.
 
 The position columns of `drone`, `litchi` and `reference_gps` are
 `lat_deg`, `lon_deg` and `h_ell_m` (height above the ellipsoid). `litchi`

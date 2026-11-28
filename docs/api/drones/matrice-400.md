@@ -29,8 +29,15 @@ type of the log and its layout, the table and its time) is in
    [the record track](matrice-400-flight-record.md#synchronization-the-records-track-tied-to-its-rtk).
 
 When it is not the reference, the flight record is a position source of its
-own (its 10 Hz track, with its own time offset to the reference), and the
-LAGER gimbal log goes on the telemetry's clock.
+own (its 10 Hz track, with its own time offset to the reference).
+
+The payload computer's clock (the payload sensors, the camera, LAGER's
+telemetry and gimbal log) is tied to the reference through the drone's
+attitude: LAGER's telemetry has it on the payload clock, the flight record on
+the aircraft's time (`offsets["payload_clock"]`, method `drone_attitude`; see
+[Payload Clock](../../user-guide/synchronization.md#step-4-payload-clock)).
+Without the flight record, or without LAGER's telemetry, the payload clock is
+taken as it is; the gimbal log then takes the telemetry's offset.
 
 For AZEL, the position the RTK base broadcast is taken from the flight
 record (`rtk_base_*`) when it has one, instead of the configuration's.

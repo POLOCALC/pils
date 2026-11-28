@@ -8,7 +8,12 @@ import numpy as np
 import polars as pl
 
 from pils import schema
-from pils.drones.sources import record_positions, record_track, telemetry_positions
+from pils.drones.sources import (
+    attitude_rows,
+    record_positions,
+    record_track,
+    telemetry_positions,
+)
 from pils.synchronizer import Synchronizer
 
 logger = logging.getLogger(__name__)
@@ -299,7 +304,7 @@ class FlightSyncMixin:
 
         # Other sources of the drone's position: each its own offset to the
         # reference GPS (LAGER's telemetry when the .DAT is the drone GPS, the
-        # Matrice 400's flight record); the gimbal log is on the telemetry's clock.
+        # Matrice 400's flight record); the gimbal log is on the payload clock.
         # The flight record as the drone GPS (its RTK, 1 Hz): the whole record
         # is on the same clock
         for name, table in (
@@ -318,10 +323,25 @@ class FlightSyncMixin:
             sync.add_position_source(name, frame, cols["lat"], cols["lon"], cols["alt"])
         if record_is_drone and flight_record is not None:
             sync.add_attached_table("flight_record", flight_record, to="drone_gps")
+        # The payload computer's clock: LAGER stamps the drone's attitude
+        # with it, the flight record has it on the aircraft's time
+        payload_attitude = attitude_rows(telemetry)
+        record_attitude = attitude_rows(flight_record)
+        if payload_attitude is not None and record_attitude is not None:
+            sync.add_payload_clock_tie(
+                payload_attitude,
+                record_attitude,
+                to="drone_gps" if record_is_drone else "flight_record_gps",
+            )
         if telemetry is not None:
+            # The gimbal log is on the payload clock too: its tie, else the
+            # telemetry's offset (found from its positions, late by their
+            # latency)
             clock = "drone_gps" if telemetry_is_drone else "telemetry_gps"
             for message, table in self.raw_data.drone_data.gimbal.items():
-                sync.add_attached_table(f"gimbal_{message}", table, to=clock)
+                sync.add_attached_table(
+                    f"gimbal_{message}", table, to=("payload_clock", clock)
+                )
 
         # Add other drone records (DJI .dat attitude, motors, ...)
         records = getattr(self.raw_data.drone_data, "records", None) or {}

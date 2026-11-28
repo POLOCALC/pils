@@ -330,3 +330,62 @@ def test_a_record_with_too_few_rtk_epochs_has_no_track():
         rtk_lat_deg=pl.when(pl.col("timestamp") < 5).then(pl.col("rtk_lat_deg"))
     )
     assert record_track(record) is None
+
+
+def attitude(t):
+    """The drone's roll, pitch and yaw (deg) at times t (s); the yaw turns through +-180."""
+    return (
+        3 * np.sin(0.31 * t),
+        5 * np.sin(0.17 * t) + 2 * np.sin(0.61 * t),
+        (40 * t / 30 + 30 * np.sin(0.09 * t) + 180) % 360 - 180,
+    )
+
+
+def test_the_payload_clock_is_tied_through_the_drones_attitude():
+    # The payload computer's clock is 0.6 s ahead; LAGER stamps the
+    # telemetry with it, and its RTK positions come 0.3 s late. The flight
+    # record is on the aircraft's clock, 0.4 s ahead.
+    t = np.arange(0, DURATION, 0.1)
+    lat, lon, h = track(t - 0.3)
+    roll, pitch, yaw = attitude(t)
+    telemetry_table = pl.DataFrame(
+        {
+            "timestamp": t + 0.6,
+            "topic": "quaternion",
+            "rtk_lat_deg": lat,
+            "rtk_lon_deg": lon,
+            "rtk_h_ell_m": h,
+            "roll_deg": roll,
+            "pitch_deg": pitch,
+            "yaw_deg": yaw,
+        }
+    )
+    record = flight_record(0.4).with_columns(
+        roll_deg=pl.Series(roll), pitch_deg=pl.Series(pitch), yaw_deg=pl.Series(yaw)
+    )
+    flight = flight_with(
+        DroneData(
+            sources={
+                "uav_telemetry": telemetry_table,
+                "flight_record": record,
+                "gimbal": gimbal(0.6),
+            }
+        )
+    )
+    flight.raw_data.payload_data.adc = pl.DataFrame(
+        {"timestamp": t + 0.6, "adc_v": t}
+    )
+    synced = flight.sync(target_rate={"drone": 10.0, "payload": 10.0})
+    # the telemetry's positions: its clock and their latency
+    assert flight.sync_offsets["drone_gps"] == pytest.approx(-0.9, abs=0.05)
+    assert flight.sync_offsets["flight_record_gps"] == pytest.approx(-0.4, abs=0.05)
+    # the attitude: the payload clock alone
+    details = flight.sync_offset_details["payload_clock"]
+    assert details["method"] == "drone_attitude"
+    assert flight.sync_offsets["payload_clock"] == pytest.approx(-0.6, abs=0.02)
+    adc = synced["adc"].drop_nulls("adc_v")
+    np.testing.assert_allclose(
+        adc["adc_v"].to_numpy(), adc["timestamp"].to_numpy(), atol=0.02
+    )
+    # the gimbal log takes the payload clock, not the telemetry positions' offset
+    assert "gimbal_mount_orientation" in synced

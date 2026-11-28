@@ -108,7 +108,10 @@ class Synchronizer(SourcesMixin, OffsetEstimationMixin):
         # of one of the sources
         self.position_sources: dict[str, pl.DataFrame] = {}
         self._position_names: dict[str, dict[str, str]] = {}
-        self.attached_tables: dict[str, tuple[pl.DataFrame, str]] = {}
+        self.attached_tables: dict[str, tuple[pl.DataFrame, str | tuple[str, ...]]] = {}
+        # The drone's attitude on the payload clock and on a drone clock
+        # (add_payload_clock_tie)
+        self.clock_tie: tuple[pl.DataFrame, pl.DataFrame, str] | None = None
         self.inclinometer_clock = "payload"
         # The reference timebase: the payload GPS, or the drone GPS for
         # flights without a payload GPS (then the drone offset is zero)
@@ -274,6 +277,13 @@ class Synchronizer(SourcesMixin, OffsetEstimationMixin):
                 else:
                     logger.warning("Failed to detect inclinometer offset")
 
+        # Without a Litchi pitch for the inclinometer: the payload clock from
+        # the drone's attitude on it and on a drone clock
+        if self.clock_tie is not None and "inclinometer" not in self.offsets:
+            result = self._attitude_clock_offset()
+            if result is not None:
+                self.offsets["payload_clock"] = result
+
         if self.camera is not None:
             if self._camera_model == "photogrammetry" or self._camera_model == "sony":
                 logger.info(
@@ -303,8 +313,13 @@ class Synchronizer(SourcesMixin, OffsetEstimationMixin):
 
             else:
                 if self._camera_model == "alvium":
-                    incl_offset = self.offsets.get("inclinometer", {}).get(
+                    # On the payload clock: the inclinometer's offset (relative
+                    # to Litchi), else the payload clock's tie
+                    tied = self.offsets.get("payload_clock", {}).get(
                         "time_offset", 0.0
+                    ) - self.offsets.get("litchi_gps", {}).get("time_offset", 0.0)
+                    incl_offset = self.offsets.get("inclinometer", {}).get(
+                        "time_offset", tied
                     )
 
                     self.offsets["camera"] = {"time_offset": incl_offset}
@@ -324,16 +339,20 @@ class Synchronizer(SourcesMixin, OffsetEstimationMixin):
             and "inclinometer" not in self.offsets
             and self.inclinometer_clock == "payload"
         ):
+            # Relative to Litchi, as the pitch offset: the payload clock's
+            # offset (tied through the drone's attitude, else none) minus
+            # Litchi's
+            tied = self.offsets.get("payload_clock", {}).get("time_offset", 0.0)
             self.offsets["inclinometer"] = {
-                "time_offset": -self.offsets.get("litchi_gps", {}).get(
-                    "time_offset", 0.0
-                ),
+                "time_offset": tied
+                - self.offsets.get("litchi_gps", {}).get("time_offset", 0.0),
                 "method": "payload_clock",
             }
-            logger.warning(
-                "No Litchi pitch for the inclinometer offset: the payload clock "
-                "is taken as the reference time"
-            )
+            if "payload_clock" not in self.offsets:
+                logger.warning(
+                    "No Litchi pitch for the inclinometer offset: the payload "
+                    "clock is taken as the reference time"
+                )
         if self.inclinometer is not None and "inclinometer" not in self.offsets:
             # Its own clock (Kernel-100) and no Litchi pitch offset
             logger.warning(
@@ -404,12 +423,16 @@ class Synchronizer(SourcesMixin, OffsetEstimationMixin):
                     rates[name],
                 )
         for name, (df, to) in self.attached_tables.items():
-            if to in self.offsets:
+            keys = (to,) if isinstance(to, str) else to
+            key = next((k for k in keys if k in self.offsets), None)
+            if key is not None:
                 synced[name] = align(
-                    df, "timestamp", self.offsets[to]["time_offset"], rates[name]
+                    df, "timestamp", self.offsets[key]["time_offset"], rates[name]
                 )
             else:
-                logger.warning(f"No {to} offset: '{name}' not synchronized")
+                logger.warning(
+                    f"No {' or '.join(keys)} offset: '{name}' not synchronized"
+                )
 
         if self.inclinometer is not None and "inclinometer" in self.offsets:
             # The inclinometer offset is relative to Litchi
@@ -506,9 +529,14 @@ class Synchronizer(SourcesMixin, OffsetEstimationMixin):
         - ``"imu_gyro"``: the inclinometer has its own clock; the payload
           IMU gyroscope is aligned to the inclinometer's, axis by axis, and
           the best-correlated axis gives the payload clock;
+        - ``"drone_attitude"``: no Litchi pitch; the drone's attitude
+          stamped with the payload clock (LAGER's telemetry) matched to the
+          same attitude on a drone clock (:meth:`_attitude_clock_offset`);
         - ``"none"``: no way to tie the payload clock (taken as the
           reference GPS time).
         """
+        if self.offsets.get("payload_clock", {}).get("method") == "drone_attitude":
+            return float(self.offsets["payload_clock"]["time_offset"])
         has_incl = (
             self.inclinometer is not None
             and "inclinometer" in self.offsets
@@ -554,6 +582,52 @@ class Synchronizer(SourcesMixin, OffsetEstimationMixin):
         self.offsets["payload_clock"] = result
         logger.info(f"Payload clock offset: {result}")
         return float(result["time_offset"])
+
+    # Below this correlation the attitudes are not taken to match
+    MIN_ATTITUDE_CORRELATION = 0.9
+
+    def _attitude_clock_offset(self) -> dict[str, Any] | None:
+        """Offset of the payload clock from the drone's attitude on it and on a drone clock.
+
+        The two records of the attitude (:meth:`add_payload_clock_tie`) are
+        matched on roll, pitch and yaw together (yaw unwrapped); the drone
+        clock's own offset (``offsets[to]``) puts them on the reference time.
+        The result includes the delay of the telemetry to the payload
+        computer (milliseconds). None without the drone clock's offset, or
+        when the attitudes do not match.
+        """
+        assert self.clock_tie is not None
+        payload, drone, to = self.clock_tie
+        if to not in self.offsets:
+            logger.warning(f"No {to} offset: payload clock not tied to the drone")
+            return None
+
+        def signals(df: pl.DataFrame) -> np.ndarray:
+            yaw = np.degrees(np.unwrap(np.radians(df["yaw_deg"].to_numpy())))
+            return np.vstack(
+                [df["roll_deg"].to_numpy(), df["pitch_deg"].to_numpy(), yaw]
+            ).astype(float)
+
+        estimate = self._estimate_time_offset(
+            drone["timestamp"].to_numpy() + self.offsets[to]["time_offset"],
+            signals(drone),
+            payload["timestamp"].to_numpy(),
+            signals(payload),
+        )
+        if estimate is None or estimate[3] < self.MIN_ATTITUDE_CORRELATION:
+            logger.warning(
+                "The drone's attitude on the payload clock and on the drone's "
+                "do not match: payload clock not tied"
+            )
+            return None
+        result = {
+            "time_offset": float(estimate[0]),
+            "correlation": float(estimate[3]),
+            "method": "drone_attitude",
+            "via": to,
+        }
+        logger.info(f"Payload clock offset from the drone's attitude: {result}")
+        return result
 
     def get_offset_summary(self) -> str:
         """

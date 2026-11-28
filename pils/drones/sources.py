@@ -223,6 +223,29 @@ def record_positions(table: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, str]]
     return telemetry_positions(table)
 
 
+ATTITUDE_COLUMNS = ("roll_deg", "pitch_deg", "yaw_deg")
+
+
+def attitude_rows(table: pl.DataFrame | None) -> pl.DataFrame | None:
+    """Return the drone's attitude in a telemetry or flight-record table, one row per sample.
+
+    ``timestamp`` and ``roll_deg``, ``pitch_deg``, ``yaw_deg`` (the aircraft
+    body). In LAGER's telemetry, the rows of the ``quaternion`` topic (its
+    other rows carry the attitude forward); in the flight record, every
+    frame. Rows without the three angles are left out. None without them.
+    """
+    if table is None or not {"timestamp", *ATTITUDE_COLUMNS} <= set(table.columns):
+        return None
+    if "topic" in table.columns and (table["topic"] == "quaternion").any():
+        table = table.filter(pl.col("topic") == "quaternion")
+    rows = table.select("timestamp", *ATTITUDE_COLUMNS).filter(
+        pl.all_horizontal(
+            pl.col("timestamp", *ATTITUDE_COLUMNS).cast(pl.Float64).is_finite()
+        )
+    )
+    return rows.sort("timestamp") if rows.height else None
+
+
 def record_rtk_base(table: pl.DataFrame | None) -> dict[str, float] | None:
     """Return the position the DJI RTK base broadcast, as the flight record has it.
 
