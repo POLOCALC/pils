@@ -75,47 +75,80 @@ def parse_log_datetime(line: str) -> datetime.datetime | None:
     return moment
 
 
+# The camera's log from November 2026 (frame_timestamps.log): one line per
+# frame, the payload computer's time (UNIX ns, UTC) and the camera's own clock
+_ALVIUM_FRAME_LINE = re.compile(
+    r"host_time_ns=(?P<host>\d+)\s+camera_time=(?P<camera>\d+)\s+frame=(?P<frame>\d+)"
+)
+# Earlier: "[YYYY-mm-dd HH:MM:SS.fff] ... Saving frame frame_N.raw"
+_ALVIUM_SAVING_LINE = re.compile(
+    r"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*frame_(\d+)\.raw"
+)
+
+
 def read_alvium_log_time(keyphrase: str, logfile: str | Path) -> pl.DataFrame:
     """
     Read Alvium camera log file and extract timestamps and frame numbers.
 
+    Two formats are read:
+
+    - from November 2026 (``frame_timestamps.log``), one line per frame
+      ``host_time_ns=<ns> camera_time=<ns> frame=<N>``: ``timestamp`` is the
+      payload computer's time (``host_time_ns``, UNIX time, UTC) and
+      ``camera_time_s`` the camera's own clock (seconds since it started);
+    - earlier, the lines with ``keyphrase`` and
+      ``[YYYY-mm-dd HH:MM:SS.fff] ... frame_<N>.raw``: the time in the log
+      is read as local time of the computer running PILS.
+
     Parameters
     ----------
     keyphrase : str
-        The string to search in the log file (e.g., "Saving frame").
+        The string to search in the log file (e.g., "Saving frame"); only for
+        the earlier format.
     logfile : str or Path
         Path to the log file.
 
     Returns
     -------
     pl.DataFrame
-        DataFrame with columns 'timestamp' (Float64) and 'frame_num' (Int64).
+        DataFrame with columns 'timestamp' (Float64) and 'frame_num' (Int64),
+        and 'camera_time_s' (Float64) for the November 2026 format.
         Returns empty DataFrame if no matches found.
     """
     logfile = Path(logfile)  # Convert to Path if string
 
-    # Pattern to extract datetime and frame number
-    pattern = r"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}).*frame_(\d+)\.raw"
-
     data = []
-    with open(logfile) as f:
+    with open(logfile, errors="replace") as f:
         for line in f:
+            match = _ALVIUM_FRAME_LINE.search(line)
+            if match:
+                data.append(
+                    {
+                        "timestamp": int(match["host"]) / 1e9,
+                        "frame_num": int(match["frame"]),
+                        "camera_time_s": int(match["camera"]) / 1e9,
+                    }
+                )
+                continue
             if keyphrase in line:
-                match = re.search(pattern, line)
+                match = _ALVIUM_SAVING_LINE.search(line)
                 if match:
                     # Parse datetime string to timestamp
-                    dt_str = match.group(1)
-                    dt = datetime.datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S.%f")
-                    timestamp = dt.timestamp()
-
-                    # Get frame number
-                    frame_num = int(match.group(2))
-
-                    data.append({"timestamp": timestamp, "frame_num": frame_num})
+                    dt = datetime.datetime.strptime(
+                        match.group(1), "%Y-%m-%d %H:%M:%S.%f"
+                    )
+                    data.append(
+                        {"timestamp": dt.timestamp(), "frame_num": int(match.group(2))}
+                    )
 
     # Return DataFrame (empty if no matches)
-    return (
-        pl.DataFrame(data) if data else pl.DataFrame({"timestamp": [], "frame_num": []})
+    if not data:
+        return pl.DataFrame(
+            {"timestamp": [], "frame_num": []},
+            schema={"timestamp": pl.Float64, "frame_num": pl.Int64},
+        )
+    return pl.from_dicts(data, infer_schema_length=None).with_columns(
+        pl.col("timestamp").cast(pl.Float64), pl.col("frame_num").cast(pl.Int64)
     )
 
 
