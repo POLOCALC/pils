@@ -372,9 +372,7 @@ def test_the_payload_clock_is_tied_through_the_drones_attitude():
             }
         )
     )
-    flight.raw_data.payload_data.adc = pl.DataFrame(
-        {"timestamp": t + 0.6, "adc_v": t}
-    )
+    flight.raw_data.payload_data.adc = pl.DataFrame({"timestamp": t + 0.6, "adc_v": t})
     synced = flight.sync(target_rate={"drone": 10.0, "payload": 10.0})
     # the telemetry's positions: its clock and their latency
     assert flight.sync_offsets["drone_gps"] == pytest.approx(-0.9, abs=0.05)
