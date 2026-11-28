@@ -21,6 +21,11 @@ All notable changes to PILS are documented here.
   (49) came out as noise, in `pydjirecord` too.
 
 ### Added
+- The names of a renamed flight's drone files: the Matrice 400 flight record
+  as `*_drone.txt` (with `DJIFlightRecord_*.txt`), LAGER's logs as
+  `*_uav_telemetry.bin` and `*_gimbal_telemetry.bin` (LAGER's own names
+  first), next to the run's YAML (`*_lager.yml`, any YAML with a `uav` or
+  `gimbal` block).
 - Steps of the payload computer's clock (`pils.synchronizer.clock_steps`):
   found from the monotonic time of the IMX-5 and LM76 files; `Flight.sync`
   puts every table stamped by the payload computer on its clock after the

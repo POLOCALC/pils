@@ -8,9 +8,11 @@ reads no onboard `.DAT` of the Matrice 400).
 | App flight record | `DJIFlightRecord_*.txt` | `pils.drones.dji.m400.flightrecord` (`M400FlightRecord`) | the remote controller's log (DJI Pilot 2), 10 Hz: state, position with known height, RTK (1 Hz), batteries, sticks, app messages; encrypted, keys from DJI's API |
 | LAGER telemetry | `uav_telemetry.bin` + the run's YAML | `pils.drones.M400Telemetry` | the PSDK `psdk_telemetry` stream logged by the payload computer, see [LAGER telemetry](lager.md) |
 
-In a flight folder the record stays under its own name in `drone/` (PILS finds
-it as `DJIFlightRecord_*.txt` in `drone/`, `aux/` or a subfolder); LAGER's
-files are in `drone/` or `aux/`.
+In a flight folder the record is `drone/YYYYMMDD_hhmmss_drone.txt` (PILS finds
+`*_drone.txt` and the app's own name `DJIFlightRecord_*.txt`, in `drone/`,
+`aux/` or a subfolder); LAGER's files are in `drone/` or `aux/`:
+`YYYYMMDD_hhmmss_uav_telemetry.bin`, `..._gimbal_telemetry.bin` and
+`..._lager.yml` (or LAGER's own names, `uav_telemetry.bin`, ...).
 
 The full decoding of the flight record (container, decryption, every record
 type of the log and its layout, the table and its time) is in

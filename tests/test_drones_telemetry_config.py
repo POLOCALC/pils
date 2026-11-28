@@ -89,3 +89,39 @@ def test_unknown_device_names_are_errors(tmp_path):
     (tmp_path / "config.yaml").write_text("uav:\n  simulator: false\n")
     with pytest.raises(ValueError, match="no 'name'"):
         load_telemetry(tmp_path)
+
+
+def test_a_renamed_flights_logs_are_found(tmp_path):
+    # rename.py: YYYYMMDD_hhmmss_uav_telemetry.bin, ..._gimbal_telemetry.bin, ..._lager.yml
+    (tmp_path / "20261128_154152_lager.yml").write_text(M400_YAML)
+    (tmp_path / "20261128_154152_uav_telemetry.bin").write_bytes(m400_file())
+    (tmp_path / "20261128_154152_gimbal_telemetry.bin").write_bytes(
+        gimbal_file([[gimbal_entry(1.0, "RAW_IMU", xgyro=1)]])
+    )
+    t = load_telemetry(tmp_path)
+    assert isinstance(t.uav, M400Telemetry) and t.uav.data.height == 5
+    assert t.gimbal.data.height == 1 and t.missing == []
+
+
+def test_lagers_own_name_comes_before_a_renamed_one(tmp_path):
+    folder(tmp_path, M400_YAML, uav=m400_file(), gimbal=False)
+    (tmp_path / "20261128_154152_uav_telemetry.bin").write_bytes(b"")
+    t = load_telemetry(tmp_path)
+    assert t.uav.data.height == 5
+
+
+def test_flight_records_are_found_by_both_names(tmp_path):
+    from pils.drones.sources import find_flight_records
+
+    drone = tmp_path / "drone"
+    drone.mkdir()
+    for name in (
+        "DJIFlightRecord_2026-11-28_[16-41-52].txt",
+        "20261128_154152_drone.txt",
+        "20261128_154152_drone.dat",
+    ):
+        (drone / name).write_bytes(b"")
+    assert [p.name for p in find_flight_records([drone])] == [
+        "DJIFlightRecord_2026-11-28_[16-41-52].txt",
+        "20261128_154152_drone.txt",
+    ]

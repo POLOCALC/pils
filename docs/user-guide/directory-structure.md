@@ -44,9 +44,13 @@ flight_YYYYMMDD_hhmm/
 │       ├── YYYYMMDD_hhmmss_TMP.csv
 │       └── YYYYMMDD_hhmmss_TMP.log
 ├── drone
-│   ├── YYYYMMDD_hhmmss_drone.csv
-│   ├── YYYYMMDD_hhmmss_drone.dat
-│   └── YYYYMMDD_hhmmss_litchi.csv
+│   ├── YYYYMMDD_hhmmss_drone.csv              # Matrice 600 (DatCon)
+│   ├── YYYYMMDD_hhmmss_drone.dat              # Matrice 600
+│   ├── YYYYMMDD_hhmmss_litchi.csv             # Matrice 600
+│   ├── YYYYMMDD_hhmmss_drone.txt              # Matrice 400 flight record
+│   ├── YYYYMMDD_hhmmss_uav_telemetry.bin      # LAGER
+│   ├── YYYYMMDD_hhmmss_gimbal_telemetry.bin   # LAGER
+│   └── YYYYMMDD_hhmmss_lager.yml              # LAGER
 └── proc
     ├── flight/                 # raw/ and sync/rev_*/
     ├── azel/, power/, ekf/, ppk/, quicklook/
@@ -72,13 +76,15 @@ Drone: DJI `*_drone.dat` (and the DatCon `*_drone.csv` export) every year,
 and `*_litchi.csv` where Litchi flew the mission (see
 [Matrice 600](../api/drones/matrice-600.md)).
 
-Matrice 400: the app's `DJIFlightRecord_*.txt` from the remote controller,
-kept under its own name (see
+Matrice 400: the app's flight record from the remote controller
+(`DJIFlightRecord_*.txt`), as `*_drone.txt` (see
 [Matrice 400 flight record](../api/drones/matrice-400-flight-record.md)).
 Matrice 400 and 600: the telemetry LAGER logs on the payload computer,
-`uav_telemetry.bin` and `gimbal_telemetry.bin` with the run's YAML (in the
-`drone` or `aux` folder, or a subfolder), decoded by the drone model the YAML
-names (see [LAGER telemetry](../api/drones/lager.md)).
+`*_uav_telemetry.bin` and `*_gimbal_telemetry.bin` with the run's YAML,
+`*_lager.yml` (in the `drone` or `aux` folder, or a subfolder), decoded by
+the drone model the YAML names (see [LAGER telemetry](../api/drones/lager.md)).
+LAGER's and the app's own names (`uav_telemetry.bin`, `gimbal_telemetry.bin`,
+`DJIFlightRecord_*.txt`) are read too.
 
 ## Output Structure
 

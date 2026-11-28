@@ -34,7 +34,8 @@ from .telemetry import load_telemetry, read_config
 
 logger = get_logger(__name__)
 
-FLIGHT_RECORD_GLOB = "DJIFlightRecord_*.txt"
+# The app's name, and the name of a renamed flight (YYYYMMDD_hhmmss_drone.txt)
+FLIGHT_RECORD_GLOBS = ("DJIFlightRecord_*.txt", "*_drone.txt")
 
 
 def _folders(roots: list[str | Path | None]) -> list[Path]:
@@ -66,10 +67,15 @@ def find_lager_folder(roots: list[str | Path | None]) -> Path | None:
 
 
 def find_flight_records(roots: list[str | Path | None]) -> list[Path]:
-    """Find the app's flight records (``DJIFlightRecord_*.txt``) in the roots and their subfolders."""
+    """Find the app's flight records in the roots and their subfolders.
+
+    ``DJIFlightRecord_*.txt`` (the app's name) and ``*_drone.txt`` (a renamed
+    flight's, ``YYYYMMDD_hhmmss_drone.txt``).
+    """
     found: list[Path] = []
     for folder in _folders(roots):
-        found.extend(sorted(folder.glob(FLIGHT_RECORD_GLOB)))
+        for pattern in FLIGHT_RECORD_GLOBS:
+            found.extend(p for p in sorted(folder.glob(pattern)) if p not in found)
     return found
 
 

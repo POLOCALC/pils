@@ -9,8 +9,9 @@ The DJI Matrice 600 flights give three drone sources, next to the payload:
 | LAGER telemetry | `uav_telemetry.bin` + the run's YAML | `pils.drones.M600Telemetry` | the OSDK broadcast logged by the payload computer, see [LAGER telemetry](lager.md) |
 
 In a flight folder they are `drone/*_drone.dat` (and `*_drone.csv`),
-`drone/*_litchi.csv`, and LAGER's files under their own names in `drone/` or
-`aux/` (see [Directory Structure](../../user-guide/directory-structure.md#raw-files-by-campaign)).
+`drone/*_litchi.csv`, and LAGER's files in `drone/` or `aux/`, under their
+own names or renamed (`*_uav_telemetry.bin`, `*_gimbal_telemetry.bin`,
+`*_lager.yml`) (see [Directory Structure](../../user-guide/directory-structure.md#raw-files-by-campaign)).
 
 ## Which source is the reference
 
