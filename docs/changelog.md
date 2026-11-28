@@ -21,6 +21,14 @@ All notable changes to PILS are documented here.
   (49) came out as noise, in `pydjirecord` too.
 
 ### Added
+- Steps of the payload computer's clock (`pils.synchronizer.clock_steps`):
+  found from the monotonic time of the IMX-5 and LM76 files; `Flight.sync`
+  puts every table stamped by the payload computer on its clock after the
+  last step (`flight.sync_payload_clock_steps`, `payload_clock_steps` in the
+  manifest). Flight_007 of 2026-11-28 (flight_20261128_1425) booted with its
+  clock 16 days behind, which jumped 25.75 s after boot, then -1.32 s two
+  minutes into the flight: its ADC's 25 s were dated November 12, and the
+  start of its inclinometer and camera data 1.32 s late.
 - The payload clock of a Matrice 400 flight with LAGER's telemetry and the
   flight record (no Litchi): tied to the reference through the drone's
   attitude, which the telemetry has on the payload computer's clock and the

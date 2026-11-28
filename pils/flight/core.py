@@ -149,6 +149,10 @@ class Flight(FlightSyncMixin):
         # lon_deg, h_ell_m) come from, e.g. {"lat": "rtk_lat_deg", ...}:
         # RTK positions or the drone's own GNSS receiver
         self.sync_position_columns: dict[str, dict[str, str]] = {}
+        # Steps of the payload computer's clock while it recorded
+        # (pils.synchronizer.clock_steps.ClockStep as dicts); its tables are
+        # synchronized on the clock after the last one
+        self.sync_payload_clock_steps: list[dict[str, float]] = []
         # Set by the loaders; saved with the raw data
         self._drone_model: str | None = None
         self._inclinometer: str | None = None
@@ -699,6 +703,7 @@ class Flight(FlightSyncMixin):
                 "reference": self.sync_reference,
                 "rates": self.sync_rates,
                 "position_columns": self.sync_position_columns,
+                "payload_clock_steps": self.sync_payload_clock_steps,
                 **(sync_metadata or {}),
             },
             kind="flight_sync",
@@ -768,6 +773,9 @@ class Flight(FlightSyncMixin):
                 flight.sync_reference = sync_meta.get("reference")
                 flight.sync_rates = sync_meta.get("rates", {})
                 flight.sync_position_columns = sync_meta.get("position_columns", {})
+                flight.sync_payload_clock_steps = sync_meta.get(
+                    "payload_clock_steps", []
+                )
         return flight
 
     def __getitem__(self, key):
