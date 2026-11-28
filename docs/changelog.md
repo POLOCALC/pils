@@ -21,6 +21,33 @@ All notable changes to PILS are documented here.
   (49) came out as noise, in `pydjirecord` too.
 
 ### Added
+- The names of a renamed flight's drone files: the Matrice 400 flight record
+  as `*_drone.txt` (with `DJIFlightRecord_*.txt`), LAGER's logs as
+  `*_uav_telemetry.bin` and `*_gimbal_telemetry.bin` (LAGER's own names
+  first), next to the run's YAML (`*_lager.yml`, any YAML with a `uav` or
+  `gimbal` block).
+- Steps of the payload computer's clock (`pils.synchronizer.clock_steps`):
+  found from the monotonic time of the IMX-5 and LM76 files; `Flight.sync`
+  puts every table stamped by the payload computer on its clock after the
+  last step (`flight.sync_payload_clock_steps`, `payload_clock_steps` in the
+  manifest). Flight_007 of 2026-11-28 (flight_20261128_1425) booted with its
+  clock 16 days behind, which jumped 25.75 s after boot, then -1.32 s two
+  minutes into the flight: its ADC's 25 s were dated November 12, and the
+  start of its inclinometer and camera data 1.32 s late.
+- The payload clock of a Matrice 400 flight with LAGER's telemetry and the
+  flight record (no Litchi): tied to the reference through the drone's
+  attitude, which the telemetry has on the payload computer's clock and the
+  record on the aircraft's time (`offsets["payload_clock"]`, method
+  `drone_attitude`; `Synchronizer.add_payload_clock_tie`,
+  `pils.drones.sources.attitude_rows`). The inclinometer, the other payload
+  sensors, the Alvium camera and the gimbal log take it; before, the payload
+  clock was taken as it was. On the 2026-11-28 flights: -0.09 to -0.28 s
+  (r = 1.000). The gimbal log took the telemetry's offset from its RTK
+  positions, 0.3 s off by their latency.
+- The camera log of November 2026 (`frame_timestamps.log`:
+  `host_time_ns=... camera_time=... frame=...`) is read: the frame times
+  from `host_time_ns` (UNIX time on the payload clock), and `camera_time_s`,
+  the camera's own clock.
 - The RTK solution (record 45) and the positions of record 48 of the flight
   record. A Matrice 400 flight with only its flight record is synchronized to
   the record's 10 Hz track tied to that RTK (`record_track`: RTK latency and
@@ -211,6 +238,11 @@ All notable changes to PILS are documented here.
   `base_position_source`, `position_notes`)
 
 ### Fixed
+- Gremsy T7 gimbal log (`gimbal_telemetry.bin`): every write is read with
+  an unpickler of its own. With one for the whole file, the back-references
+  of a write resolved to objects of the writes before, and reading stopped
+  as "corrupted" after the first 100 messages; the November 2026 Matrice 400
+  logs are now read whole (about 10 Hz for the whole flight, was 22 messages).
 - Payload files of every campaign load: `pils package --dry-run` packs 274
   of the 275 flights of 2022-2025 (was 156; flight_20251208_1404 has no
   data):

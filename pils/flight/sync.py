@@ -2,14 +2,20 @@
 
 import logging
 from collections.abc import Sequence
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import polars as pl
 
 from pils import schema
-from pils.drones.sources import record_positions, record_track, telemetry_positions
+from pils.drones.sources import (
+    attitude_rows,
+    record_positions,
+    record_track,
+    telemetry_positions,
+)
 from pils.synchronizer import Synchronizer
+from pils.synchronizer.clock_steps import ClockStep, find_clock_steps, retime
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +148,27 @@ class FlightSyncMixin:
                     )
                     gps_data = None
 
+        # Steps of the payload computer's clock (a clock set while it
+        # recorded): every table stamped with it goes on the clock after the
+        # last step
+        found = _payload_clock_steps(self.raw_data.payload_data)
+        steps, final_offset = found if found else ([], 0.0)
+        self.sync_payload_clock_steps = [step.to_dict() for step in steps]
+        if steps:
+            logger.warning(
+                "The payload computer's clock stepped %d times while recording "
+                "(%s s): its tables are put on the clock after the last step",
+                len(steps),
+                ", ".join(f"{step.size_s:+.3f}" for step in steps),
+            )
+
+        def on_payload_clock(
+            table: pl.DataFrame | None, order_col: str | None = None
+        ) -> pl.DataFrame | None:
+            if not steps or not isinstance(table, pl.DataFrame):
+                return table
+            return retime(table, steps, final_offset, order_col=order_col)
+
         # Create synchronizer
         sync = Synchronizer()
         position_columns: dict[str, str] | None = None
@@ -153,7 +180,7 @@ class FlightSyncMixin:
         )
         # A drone without a .DAT (the Matrice 400): the drone GPS is LAGER's
         # telemetry, if it has the RTK or GNSS receiver's positions
-        telemetry = self.raw_data.drone_data.telemetry
+        telemetry = on_payload_clock(self.raw_data.drone_data.telemetry)
         telemetry_is_drone = False
         if not drone_has_data and telemetry is not None:
             usable = telemetry_positions(telemetry, receivers_only=True)
@@ -299,7 +326,7 @@ class FlightSyncMixin:
 
         # Other sources of the drone's position: each its own offset to the
         # reference GPS (LAGER's telemetry when the .DAT is the drone GPS, the
-        # Matrice 400's flight record); the gimbal log is on the telemetry's clock.
+        # Matrice 400's flight record); the gimbal log is on the payload clock.
         # The flight record as the drone GPS (its RTK, 1 Hz): the whole record
         # is on the same clock
         for name, table in (
@@ -318,10 +345,27 @@ class FlightSyncMixin:
             sync.add_position_source(name, frame, cols["lat"], cols["lon"], cols["alt"])
         if record_is_drone and flight_record is not None:
             sync.add_attached_table("flight_record", flight_record, to="drone_gps")
+        # The payload computer's clock: LAGER stamps the drone's attitude
+        # with it, the flight record has it on the aircraft's time
+        payload_attitude = attitude_rows(telemetry)
+        record_attitude = attitude_rows(flight_record)
+        if payload_attitude is not None and record_attitude is not None:
+            sync.add_payload_clock_tie(
+                payload_attitude,
+                record_attitude,
+                to="drone_gps" if record_is_drone else "flight_record_gps",
+            )
         if telemetry is not None:
+            # The gimbal log is on the payload clock too: its tie, else the
+            # telemetry's offset (found from its positions, late by their
+            # latency)
             clock = "drone_gps" if telemetry_is_drone else "telemetry_gps"
             for message, table in self.raw_data.drone_data.gimbal.items():
-                sync.add_attached_table(f"gimbal_{message}", table, to=clock)
+                sync.add_attached_table(
+                    f"gimbal_{message}",
+                    on_payload_clock(table),
+                    to=("payload_clock", clock),
+                )
 
         # Add other drone records (DJI .dat attitude, motors, ...)
         records = getattr(self.raw_data.drone_data, "records", None) or {}
@@ -345,6 +389,8 @@ class FlightSyncMixin:
             )
             if isinstance(incl_data, dict):  # IMX-5: the INS table
                 incl_data = incl_data.get("ins")
+            if self._inclinometer != "kernel":  # the Kernel-100 has its own clock
+                incl_data = on_payload_clock(incl_data)
             # The Kernel-100 has its own clock (log start + counter); the
             # IMX-5 and the 2022 payload are stamped with the payload
             # computer's clock
@@ -359,8 +405,11 @@ class FlightSyncMixin:
         # Add Camera data if available
 
         if "camera" in self.raw_data.payload_data:
+            camera = self.raw_data.payload_data["camera"]
+            if self._camera_model == "alvium":  # stamped by the payload computer
+                camera = on_payload_clock(camera, order_col="frame_num")
             sync.add_camera(
-                self.raw_data.payload_data["camera"],
+                camera,
                 use_photogrammetry=self._use_photogrammetry,
                 camera_model=self._camera_model,
             )
@@ -375,7 +424,7 @@ class FlightSyncMixin:
             adc_sensor = payload["adc"]
             adc_data = adc_sensor.data if hasattr(adc_sensor, "data") else adc_sensor
             if isinstance(adc_data, pl.DataFrame) and not adc_data.is_empty():
-                sync.add_payload_sensor("adc", adc_data)
+                sync.add_payload_sensor("adc", on_payload_clock(adc_data))
             else:
                 logger.warning("ADC has no data: not synchronized")
 
@@ -388,7 +437,7 @@ class FlightSyncMixin:
                 lm76_sensor.data if hasattr(lm76_sensor, "data") else lm76_sensor
             )
             if isinstance(lm76_data, pl.DataFrame) and not lm76_data.is_empty():
-                sync.add_payload_sensor("lm76", lm76_data)
+                sync.add_payload_sensor("lm76", on_payload_clock(lm76_data))
             else:
                 logger.warning("LM76 has no data: not synchronized")
 
@@ -401,7 +450,7 @@ class FlightSyncMixin:
                 imu_data = imu_data.data or {}
             for name, table in imu_data.items():
                 if isinstance(table, pl.DataFrame) and not table.is_empty():
-                    sync.add_payload_sensor(f"imu_{name}", table)
+                    sync.add_payload_sensor(f"imu_{name}", on_payload_clock(table))
 
         # Perform synchronization
         self.sync_data = sync.synchronize(
@@ -431,3 +480,21 @@ class FlightSyncMixin:
         )
 
         return self.sync_data
+
+
+def _payload_clock_steps(payload: Any) -> tuple[list[ClockStep], float] | None:
+    """Return the steps of the payload computer's clock, from its tables with a monotonic time.
+
+    The IMX-5's and LM76's tables have ``monotonic_ns``: the steps are found
+    in the one with the most rows. None without such a table.
+    """
+    tables: list[pl.DataFrame] = []
+    for name in ("inclinometer", "lm76"):
+        data = payload[name] if payload and name in payload else None
+        data = data.data if hasattr(data, "data") else data
+        for table in data.values() if isinstance(data, dict) else [data]:
+            if isinstance(table, pl.DataFrame) and "monotonic_ns" in table.columns:
+                tables.append(table)
+    if not tables:
+        return None
+    return find_clock_steps(max(tables, key=lambda t: t.height))

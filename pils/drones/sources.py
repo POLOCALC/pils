@@ -34,7 +34,8 @@ from .telemetry import load_telemetry, read_config
 
 logger = get_logger(__name__)
 
-FLIGHT_RECORD_GLOB = "DJIFlightRecord_*.txt"
+# The app's name, and the name of a renamed flight (YYYYMMDD_hhmmss_drone.txt)
+FLIGHT_RECORD_GLOBS = ("DJIFlightRecord_*.txt", "*_drone.txt")
 
 
 def _folders(roots: list[str | Path | None]) -> list[Path]:
@@ -66,10 +67,15 @@ def find_lager_folder(roots: list[str | Path | None]) -> Path | None:
 
 
 def find_flight_records(roots: list[str | Path | None]) -> list[Path]:
-    """Find the app's flight records (``DJIFlightRecord_*.txt``) in the roots and their subfolders."""
+    """Find the app's flight records in the roots and their subfolders.
+
+    ``DJIFlightRecord_*.txt`` (the app's name) and ``*_drone.txt`` (a renamed
+    flight's, ``YYYYMMDD_hhmmss_drone.txt``).
+    """
     found: list[Path] = []
     for folder in _folders(roots):
-        found.extend(sorted(folder.glob(FLIGHT_RECORD_GLOB)))
+        for pattern in FLIGHT_RECORD_GLOBS:
+            found.extend(p for p in sorted(folder.glob(pattern)) if p not in found)
     return found
 
 
@@ -221,6 +227,29 @@ def record_positions(table: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, str]]
         if valid.height:
             return valid, {"lat": "abs_lat_deg", "lon": "abs_lon_deg", "alt": "abs_h_m"}
     return telemetry_positions(table)
+
+
+ATTITUDE_COLUMNS = ("roll_deg", "pitch_deg", "yaw_deg")
+
+
+def attitude_rows(table: pl.DataFrame | None) -> pl.DataFrame | None:
+    """Return the drone's attitude in a telemetry or flight-record table, one row per sample.
+
+    ``timestamp`` and ``roll_deg``, ``pitch_deg``, ``yaw_deg`` (the aircraft
+    body). In LAGER's telemetry, the rows of the ``quaternion`` topic (its
+    other rows carry the attitude forward); in the flight record, every
+    frame. Rows without the three angles are left out. None without them.
+    """
+    if table is None or not {"timestamp", *ATTITUDE_COLUMNS} <= set(table.columns):
+        return None
+    if "topic" in table.columns and (table["topic"] == "quaternion").any():
+        table = table.filter(pl.col("topic") == "quaternion")
+    rows = table.select("timestamp", *ATTITUDE_COLUMNS).filter(
+        pl.all_horizontal(
+            pl.col("timestamp", *ATTITUDE_COLUMNS).cast(pl.Float64).is_finite()
+        )
+    )
+    return rows.sort("timestamp") if rows.height else None
 
 
 def record_rtk_base(table: pl.DataFrame | None) -> dict[str, float] | None:

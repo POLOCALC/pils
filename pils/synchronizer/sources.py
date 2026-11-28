@@ -343,15 +343,18 @@ class SourcesMixin:
         }
         logger.info(f"Added position source {name} with {data.height} samples")
 
-    def add_attached_table(self, name: str, data: pl.DataFrame, to: str) -> None:
+    def add_attached_table(
+        self, name: str, data: pl.DataFrame, to: str | tuple[str, ...]
+    ) -> None:
         """
         Add a table on the clock of a source that has a time offset.
 
         Each table is synchronized as ``name`` with the offset of ``to``
-        (``"drone_gps"``, or ``"<source>_gps"`` of :meth:`add_position_source`):
-        for example the gimbal log, which LAGER stamps with the clock of the
-        drone telemetry. Without a timestamp, or with no offset for ``to``, it
-        is left out.
+        (``"drone_gps"``, ``"<source>_gps"`` of :meth:`add_position_source`,
+        ``"payload_clock"`` when :meth:`add_payload_clock_tie` found it); of
+        several, the first one found: for example the gimbal log, which LAGER
+        stamps with the payload computer's clock, as the drone telemetry.
+        Without a timestamp, or with no offset for ``to``, it is left out.
 
         Parameters
         ----------
@@ -359,8 +362,9 @@ class SourcesMixin:
             Name of the table in the synchronized data.
         data : pl.DataFrame
             Table with a ``timestamp`` column.
-        to : str
-            Key of the offset in :attr:`offsets` that applies to it.
+        to : str or tuple of str
+            Key of the offset in :attr:`offsets` that applies to it, or keys
+            in order of preference.
         """
         if "timestamp" not in data.columns or data.height == 0:
             logger.info(f"Skipped table '{name}': no timestamps")
@@ -370,6 +374,44 @@ class SourcesMixin:
             to,
         )
         logger.info(f"Added table '{name}' with {data.height} samples, offset of {to}")
+
+    def add_payload_clock_tie(
+        self, payload_attitude: pl.DataFrame, drone_attitude: pl.DataFrame, to: str
+    ) -> None:
+        """
+        Tie the payload computer's clock to a drone clock through the drone's attitude.
+
+        Two records of the same attitude (``timestamp``, ``roll_deg``,
+        ``pitch_deg``, ``yaw_deg``): one stamped with the payload computer's
+        clock (LAGER's telemetry of the drone), one on a drone clock whose
+        offset is ``offsets[to]`` (the Matrice 400's flight record, on the
+        aircraft's time). Without a Litchi pitch for the inclinometer, their
+        offset is the payload clock's (``offsets["payload_clock"]``, method
+        ``"drone_attitude"``): the inclinometer (on the payload clock), the
+        other payload sensors and the gimbal log take it.
+
+        Parameters
+        ----------
+        payload_attitude : pl.DataFrame
+            The attitude stamped with the payload computer's clock.
+        drone_attitude : pl.DataFrame
+            The same attitude on the clock of ``to``.
+        to : str
+            Key of the drone clock's offset in :attr:`offsets`
+            (``"drone_gps"`` or ``"<source>_gps"``).
+        """
+        columns = ["timestamp", "roll_deg", "pitch_deg", "yaw_deg"]
+        _require(payload_attitude, columns, "payload attitude")
+        _require(drone_attitude, columns, "drone attitude")
+        self.clock_tie = (
+            payload_attitude.sort("timestamp"),
+            drone_attitude.sort("timestamp"),
+            to,
+        )
+        logger.info(
+            f"Payload clock tie: {payload_attitude.height} attitudes on the payload "
+            f"clock, {drone_attitude.height} on the clock of {to}"
+        )
 
     def add_payload_sensor(
         self,

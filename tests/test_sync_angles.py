@@ -365,3 +365,107 @@ class TestPayloadClock:
         sync = self.build("own", with_imu=False)
         sync.synchronize(target_rate={"drone": 10.0, "payload": 10.0})
         assert sync.offsets["payload_clock"] == {"time_offset": 0.0, "method": "none"}
+
+
+class TestPayloadClockFromDroneAttitude:
+    """Without Litchi: the payload clock from the drone's attitude (Matrice 400)."""
+
+    @staticmethod
+    def build(match=True, litchi=False):
+        t = np.linspace(0, 300, 6001)
+        lat = 45 + 1e-3 * np.sin(0.05 * t)
+        lon = 10 + 1e-3 * np.cos(0.07 * t)
+        h = 100 + 10 * np.sin(0.03 * t)
+        roll = 3 * np.sin(0.31 * t)
+        pitch = 5 * np.sin(0.17 * t) + 2 * np.sin(0.61 * t)
+        # yaw turning through +-180 (unwrapped for the match)
+        yaw = (40 * t / 30 + 30 * np.sin(0.09 * t) + 180) % 360 - 180
+        sync = Synchronizer()
+        sync.add_gps_reference(
+            pl.DataFrame({"timestamp": t, "lat_deg": lat, "lon_deg": lon, "h_ell_m": h})
+        )
+        # The flight record: its clock 0.3 s behind the reference
+        record = pl.DataFrame(
+            {
+                "timestamp": t - 0.3,
+                "abs_lat_deg": lat,
+                "abs_lon_deg": lon,
+                "abs_h_m": h,
+                "roll_deg": roll,
+                "pitch_deg": pitch,
+                "yaw_deg": yaw,
+            }
+        )
+        sync.add_position_source(
+            "flight_record", record, "abs_lat_deg", "abs_lon_deg", "abs_h_m"
+        )
+        if litchi:
+            sync.add_litchi_gps(
+                pl.DataFrame(
+                    {
+                        "timestamp": t,
+                        "lat_deg": lat,
+                        "lon_deg": lon,
+                        "h_rel_m": h - 100,
+                        "gimbal_pitch_deg": pitch,
+                    }
+                )
+            )
+        # The payload computer's clock 0.7 s ahead of the reference
+        payload_t = t + 0.7
+        telemetry = pl.DataFrame(
+            {
+                "timestamp": payload_t,
+                "roll_deg": roll if match else np.cos(0.4 * t),
+                "pitch_deg": pitch if match else np.sin(1.3 * t),
+                "yaw_deg": yaw if match else 10 * np.cos(0.8 * t),
+            }
+        )
+        sync.add_payload_clock_tie(telemetry, record, to="flight_record_gps")
+        sync.add_inclinometer(
+            pl.DataFrame({"timestamp": payload_t, "pitch_deg": pitch}), clock="payload"
+        )
+        sync.add_payload_sensor("adc", pl.DataFrame({"timestamp": payload_t, "a": t}))
+        sync.add_attached_table(
+            "gimbal",
+            pl.DataFrame({"timestamp": payload_t, "g": t}),
+            to=("payload_clock", "flight_record_gps"),
+        )
+        return sync
+
+    def test_the_payload_sensors_and_gimbal_take_the_tie(self):
+        sync = self.build()
+        result = sync.synchronize(
+            target_rate={"drone": 10.0, "payload": 10.0, "gimbal": 10.0}
+        )
+        clock = sync.offsets["payload_clock"]
+        assert clock["method"] == "drone_attitude"
+        assert clock["via"] == "flight_record_gps"
+        assert clock["time_offset"] == pytest.approx(-0.7, abs=0.01)
+        assert clock["correlation"] > 0.99
+        assert sync.offsets["inclinometer"]["time_offset"] == pytest.approx(
+            -0.7, abs=0.01
+        )
+        # on the reference time, each table holds its own time t
+        for name, column in (("adc", "a"), ("gimbal", "g")):
+            table = result[name].drop_nulls(column)
+            np.testing.assert_allclose(
+                table[column].to_numpy(), table["timestamp"].to_numpy(), atol=0.02
+            )
+
+    def test_attitudes_that_do_not_match_leave_the_clock_untied(self):
+        sync = self.build(match=False)
+        result = sync.synchronize(
+            target_rate={"drone": 10.0, "payload": 10.0, "gimbal": 10.0}
+        )
+        assert sync.offsets["payload_clock"]["method"] == "none"
+        # the gimbal falls back to the next clock
+        assert "gimbal" in result
+
+    def test_a_litchi_pitch_comes_first(self):
+        sync = self.build(litchi=True)
+        sync.synchronize(target_rate={"drone": 10.0, "payload": 10.0})
+        assert sync.offsets["payload_clock"]["method"] == "inclinometer"
+        assert sync.offsets["payload_clock"]["time_offset"] == pytest.approx(
+            -0.7, abs=0.01
+        )
