@@ -387,3 +387,27 @@ def test_the_payload_clock_is_tied_through_the_drones_attitude():
     )
     # the gimbal log takes the payload clock, not the telemetry positions' offset
     assert "gimbal_mount_orientation" in synced
+
+
+def test_held_telemetry_positions_do_not_bias_the_drone_offset():
+    """M400 telemetry: rows ~1 ms apart, the RTK (5 Hz) held between epochs.
+
+    The held rows lag the track by up to one epoch (0.2 s); the offset must
+    come from the rows where each position first appears.
+    """
+    offset = 2.0
+    rows = np.arange(0, DURATION, 0.001)  # true time of each telemetry row
+    epoch = np.floor(rows / 0.2) * 0.2  # time of the RTK solution held in the row
+    lat, lon, h = track(epoch)
+    telemetry_1khz = pl.DataFrame(
+        {
+            "timestamp": rows + offset,
+            "rtk_lat_deg": lat,
+            "rtk_lon_deg": lon,
+            "rtk_h_ell_m": h,
+        }
+    )
+    flight = flight_with(DroneData(sources={"uav_telemetry": telemetry_1khz}))
+    synced = flight.sync(target_rate={"drone": 5.0})
+    assert flight.sync_offsets["drone_gps"] == pytest.approx(-offset, abs=0.02)
+    assert synced["drone"].height > 0
