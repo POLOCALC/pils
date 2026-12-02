@@ -30,10 +30,10 @@ pytest tests/ -v
 pytest tests/ -v --cov=pils/
 
 # Run specific test file
-pytest tests/test_flight_hdf5.py -v
+pytest tests/test_flight.py -v
 
 # Run specific test
-pytest tests/test_flight_hdf5.py::TestFlightHDF5::test_save_load -v
+pytest tests/test_flight_sync.py::test_sync_data_persists_as_parquet -v
 
 # Run tests matching pattern
 pytest -k "test_gps" -v
@@ -59,7 +59,7 @@ open htmlcov/index.html
 tests/
 ├── __init__.py
 ├── conftest.py              # Shared fixtures
-├── test_flight_hdf5.py      # Flight HDF5 tests
+├── test_flight_sync.py      # Flight sync, saved and loaded as parquet
 ├── test_correlation_sync.py # Synchronizer tests
 ├── test_ppk_analysis.py     # PPK tests
 └── fixtures/
@@ -247,20 +247,16 @@ def test_dataframe_schema(sample_gps_df):
     assert schema['lat'] == pl.Float64
 ```
 
-### Testing HDF5
+### Testing Save and Load
 
 ```python
-def test_hdf5_roundtrip(sample_flight, tmp_path):
-    """Test saving and loading HDF5."""
-    filepath = tmp_path / "flight.h5"
-    
-    # Save
-    sample_flight.to_hdf5(filepath)
-    assert filepath.exists()
-    
-    # Load
-    loaded = Flight.from_hdf5(filepath)
-    
+def test_save_load_roundtrip(sample_flight, tmp_path):
+    """Test saving and loading a flight (Parquet revisions)."""
+    sample_flight.save(tmp_path / "flight")
+    assert (tmp_path / "flight" / "raw" / "manifest.json").exists()
+
+    loaded = Flight.load(tmp_path / "flight")
+
     assert loaded.flight_info['flight_id'] == sample_flight.flight_info['flight_id']
 ```
 

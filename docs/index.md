@@ -68,7 +68,7 @@ flight.add_drone_data()
 flight.add_sensor_data(['gps', 'imu'])
 
 # Access data
-gps_df = flight['gps'].data
+gps_df = flight.raw_data.payload_data.gps
 print(gps_df.head())
 ```
 
@@ -78,7 +78,7 @@ print(gps_df.head())
 |---------|-------------|
 | **Polars DataFrames** | All data returned as high-performance Polars DataFrames |
 | **Type Safety** | Full type hints on all public APIs |
-| **HDF5 Export** | Persistent storage with compression |
+| **Parquet storage** | Write-once revisions with a manifest (`pils.store`) |
 | **PPK Versioning** | Track and compare multiple PPK solutions |
 | **Lazy Loading** | Load only what you need |
 | **TDD Tested** | 283+ tests with 63% coverage |
@@ -94,7 +94,7 @@ print(gps_df.head())
 ### Sensors
 
 - **GPS**: u-blox, NMEA compatible
-- **IMU**: MPU9250, accelerometer/gyroscope/magnetometer/barometer
+- **IMU**: accelerometer/gyroscope/magnetometer/barometer (150 Hz)
 - **ADC**: ADS1256, 4-channel voltage measurement
 - **Camera**: Video and image sequence
 - **Inclinometer**: Kernel-100, IMX-5

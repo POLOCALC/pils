@@ -1,3 +1,0 @@
-# DJIDrone
-
-::: pils.drones.DJIDrone

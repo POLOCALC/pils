@@ -1,110 +1,43 @@
 # DJI Drone Data
 
-PILS can perform automatic decoding of the ```.DAT``` file created by the DJI Matrice 600. The resulting conversion does not return a detailed file such as DATCON but has all the required fields for the project analysis. The details for DJI drone data is presented here. 
+PILS reads the data of two DJI drones. They write different files, and PILS
+decodes each itself:
 
+| | Matrice 600 | Matrice 400 |
+|---|---|---|
+| Drone's own log | onboard `.DAT` (`*_drone.dat`), or DatCon's CSV | the app's flight record (`DJIFlightRecord_*.txt`), encrypted: needs `DJI_API_KEY` |
+| Drone position | `.DAT` RTK (5 Hz) and GNSS | flight record: 10 Hz track, RTK (1 Hz) |
+| Gimbal attitude | Litchi log (`*_litchi.csv`) | LAGER's gimbal log (Gremsy T7) |
+| Payload computer's log | LAGER OSDK telemetry | LAGER `psdk_telemetry` |
+| Time | `.DAT` ticks fitted to GPS time | the aircraft's own time (record 48, ns resolution) |
+| Details | [Matrice 600](../api/drones/matrice-600.md) | [Matrice 400](../api/drones/matrice-400.md), [flight record](../api/drones/matrice-400-flight-record.md) |
 
-## Supported Formats
+LAGER's YAML and the gimbal log, common to both, are in
+[LAGER telemetry](../api/drones/lager.md).
 
-=== "CSV Export"
+## Matrice 600
 
-    DATCON CSV exports:
-    
-    ```
-    datetime,latitude,longitude,altitude,height,velocity_x,velocity_y,
-    velocity_z,pitch,roll,yaw,gimbal_pitch,gimbal_roll,gimbal_yaw,...
-    ```
+The `.DAT` of the flight controller is decrypted and split into records (RTK,
+GNSS, three IMUs, motors, battery, sticks, ...), checked against DatCon's CSV
+of the same flight. The RTK solution is the drone table; the other records
+are in `flight.raw_data.drone_data.records`. The record layouts are in
+[Matrice 600](../api/drones/matrice-600.md#the-dat-flight-controller-log).
 
-=== "DAT Files"
+## Matrice 400
 
-    Encrypted binary flight logs:
-    
-    - `.DAT` files from DJI Matrice 600
-    - Internal decryption tool available
-    - XOR-encrypted messages
-    - Organized by message type (GPS, RTK)
+The flight record is decrypted with keys from DJI's keychain API (set
+`DJI_API_KEY`; the answer is cached for 30 days). PILS reads its frames
+(state, position with a known height, RTK solution, batteries, sticks, the
+app's messages and clock, the controller's GNSS) and lists every record type
+of the log, those decoded and those not, in
+[Matrice 400 flight record](../api/drones/matrice-400-flight-record.md).
 
-??? info "DAT File Format & Decoding"
+Without a payload GPS or LAGER telemetry, the flight is synchronized on the
+record's 10 Hz track tied to its RTK; `pils package` reports the offset and
+the RTK's latency ("record track").
 
-    DAT files contain encrypted binary messages that are parsed and decrypted by PILS.
-
-    #### Message Structure
-
-    Each message in a DAT file follows this structure:
-
-    ```
-    Byte 0:       0x55 (marker)
-    Byte 1:       Message length
-    Bytes 2-4:    Reserved
-    Bytes 4-5:    Message type (little-endian uint16)
-    Byte 6:       XOR encryption key
-    Bytes 6-9:    Tick (timestamp, little-endian uint32)
-    Bytes 10+:    Encrypted payload
-    ```
-
-    #### Decoding Process
-
-    1. **Split messages**: File is split on `0x55` marker bytes
-    2. **Extract header**: Parse message type, encryption key, and tick
-    3. **Decrypt payload**: XOR each payload byte with the key byte
-    4. **Unpack fields**: Use struct format codes to extract fields from specific byte offsets
-    5. **Convert units**: Apply conversion functions (e.g., lat/lon scaling)
-    6. **Organize by type**: Group messages into separate DataFrames by type
-
-    #### Supported Message Types
-
-    | Message Type | ID | Description | Payload Size |
-    |--------------|-----|-------------|--------------|
-    | GPS | 2096 | Standard GPS data | 66 bytes |
-    | RTK | 53234 | RTK positioning data | 72 bytes |
-
-    #### GPS Message (Type 2096)
-
-    | Field | Format | Offset | Unit | Conversion | Description |
-    |-------|--------|--------|------|------------|-------------|
-    | `date` | `I` | 0 | - | - | Date (YYYYMMDD) |
-    | `time` | `I` | 4 | - | - | Time (HHMMSS) |
-    | `longitude` | `i` | 8 | degrees | ÷ 1e7 | GPS longitude |
-    | `latitude` | `i` | 12 | degrees | ÷ 1e7 | GPS latitude |
-    | `heightMSL` | `i` | 16 | m | ÷ 1000 | Height above MSL |
-    | `velN` | `f` | 20 | m/s | ÷ 100 | North velocity |
-    | `velE` | `f` | 24 | m/s | ÷ 100 | East velocity |
-    | `velD` | `f` | 28 | m/s | ÷ 100 | Down velocity |
-    | `hdop` | `f` | 32 | - | - | Horizontal DOP |
-    | `pdop` | `f` | 36 | - | - | Position DOP |
-    | `hacc` | `f` | 40 | m | - | Horizontal accuracy |
-    | `sacc` | `f` | 44 | m | - | Speed accuracy |
-    | `numGPS` | `I` | 56 | - | - | GPS satellites |
-    | `numGLN` | `I` | 60 | - | - | GLONASS satellites |
-    | `numSV` | `H` | 64 | - | - | Total satellites |
-
-    #### RTK Message (Type 53234)
-
-    | Field | Format | Offset | Unit | Conversion | Description |
-    |-------|--------|--------|------|------------|-------------|
-    | `date` | `I` | 0 | - | - | Date (YYYYMMDD) |
-    | `time` | `I` | 4 | - | - | Time (HHMMSS) |
-    | `lon_p` | `d` | 8 | degrees | - | RTK longitude (primary) |
-    | `lat_p` | `d` | 16 | degrees | - | RTK latitude (primary) |
-    | `hmsl_p` | `f` | 24 | m | - | Height MSL (primary) |
-    | `lon_s` | `i` | 28 | degrees | ÷ 1e7 | Longitude (secondary) |
-    | `lat_s` | `i` | 32 | degrees | ÷ 1e7 | Latitude (secondary) |
-    | `hmsl_s` | `i` | 36 | m | ÷ 1000 | Height MSL (secondary) |
-    | `vel_n` | `f` | 40 | m/s | - | North velocity |
-    | `vel_e` | `f` | 44 | m/s | - | East velocity |
-    | `vel_d` | `f` | 48 | m/s | - | Down velocity |
-    | `yaw` | `h` | 50 | degrees | - | Yaw angle |
-    | `svn_s` | `B` | 52 | - | - | Satellites (secondary) |
-    | `svn_p` | `B` | 53 | - | - | Satellites (primary) |
-    | `hdop` | `f` | 54 | - | - | Horizontal DOP |
-    | `pitch` | `f` | 58 | degrees | - | Pitch angle |
-    | `pos_flg_0-5` | `B` | 62-67 | - | - | Position flags |
-    | `gps_state` | `H` | 68 | - | - | GPS state code |
-
-    !!! note "Struct Format Codes"
-        - `I` = unsigned int (4 bytes)
-        - `i` = signed int (4 bytes)
-        - `f` = float (4 bytes)
-        - `d` = double (8 bytes)
-        - `H` = unsigned short (2 bytes)
-        - `h` = signed short (2 bytes)
-        - `B` = unsigned byte (1 byte)
+!!! warning "The record's file name is not the take-off time in UTC"
+    It is in the remote controller's time zone (UTC+1 on the first flights).
+    The take-off in UTC is in the record's details:
+    `pils.drones.dji.m400.txtlog.FlightLog.read(path).details.start_time`
+    (no key needed).

@@ -12,6 +12,7 @@ from pils.analyze.photogrammetry import (
     PhotogrammetryConfig,
     PhotogrammetryVersion,
 )
+from pils.analyze.power import PowerAnalysis, PowerVersion
 from pils.analyze.ppk import PPKAnalysis, PPKVersion
 
 __all__ = [
@@ -26,4 +27,6 @@ __all__ = [
     "PhotogrammetryVersion",
     "PPKAnalysis",
     "PPKVersion",
+    "PowerAnalysis",
+    "PowerVersion",
 ]

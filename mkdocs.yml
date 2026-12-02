@@ -67,19 +67,34 @@ nav:
       - Inclinometer: api/sensors/inclinometer.md
     - Drones:
       - api/drones/index.md
-      - DJI: api/drones/dji.md
+      - Matrice 600: api/drones/matrice-600.md
+      - Matrice 400:
+        - api/drones/matrice-400.md
+        - Flight record (.txt): api/drones/matrice-400-flight-record.md
+      - LAGER telemetry and gimbal: api/drones/lager.md
       - BlackSquare: api/drones/blacksquare.md
-      - Litchi: api/drones/litchi.md
     - Analysis:
       - api/analysis/index.md
+      - Packaging: api/analysis/package.md
+      - Quick look: api/analysis/quicklook.md
+      - AZEL: api/analysis/azel.md
       - PPK: api/analysis/ppk.md
+      - Power: api/analysis/power.md
+    - Lab Analysis:
+      - api/lab/index.md
+      - VNA: api/lab/vna.md
+      - Beam: api/lab/beam.md
+      - Multiplier / diode: api/lab/multiplier-diode.md
+      - Store: api/lab/store.md
     - Utilities:
       - api/utilities/index.md
       - Tools: api/utilities/tools.md
       - Decoders: api/utilities/decoders.md
+      - Storage: api/utilities/storage.md
   - User Guide:
     - user-guide/index.md
     - Directory Structure: user-guide/directory-structure.md
+    - Data Schema: user-guide/data-schema.md
     - Time Synchronization: user-guide/synchronization.md
     - Drone: user-guide/dji-drone.md
     - Photogrammetry Pipeline: user-guide/photogrammetry-pipeline.md
@@ -93,6 +108,10 @@ nav:
     - Code Style: development/code-style.md
     - Versioning: development/versioning.md
   - Changelog: changelog.md
+
+# Hooks
+hooks:
+  - docs/hooks/sphinx_roles.py
 
 # Plugins
 plugins:
@@ -108,6 +127,8 @@ plugins:
             show_symbol_type_heading: true
             show_symbol_type_toc: true
             members_order: source
+            # Flight, Synchronizer, PPKAnalysis, ... are assembled from mixins
+            inherited_members: true
             merge_init_into_class: true
             separate_signature: true
             show_signature_annotations: true

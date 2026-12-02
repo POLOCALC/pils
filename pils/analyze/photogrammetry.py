@@ -14,7 +14,8 @@ Results are stored per flight as versions, like the other analyses::
     ├── dictionary_p7.ecsv                          (p6 + Gaussian beam: roll_beam, gain_beam_db, ...)
     ├── attitude_reconstruction.parquet
     ├── plots/
-    └── photogrammetry_solution.h5                  (one group per version)
+    └── rev_YYYYMMDD_hhmmss/                        (one per version, see pils.store:
+                                                     photogrammetry_data.parquet, manifest.json)
 
 This is the only pils module that imports IPA_flight.
 """
@@ -30,11 +31,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import h5py
 import numpy as np
 import pandas as pd
 import polars as pl
 
+from pils import store
 from pils.flight import Flight
 from pils.sensors.camera import normalize_camera_model
 
@@ -369,73 +370,113 @@ class PhotogrammetryAnalysis:
 
     def _synced_inputs(self, use_sync: bool = True):
         """
-        Flight and camera with the drone, Litchi and camera timestamps shifted onto
-        the payload GPS clock, using the offsets of ``flight.sync()``.
+        Flight and camera with the drone, Litchi, camera and inclinometer tables on
+        the payload GPS clock, as ``flight.sync(common_time=False)`` gives them.
 
-        The original data are not resampled (IPA_flight needs every drone fix and
-        each camera frame's own timestamp) and the Flight passed in is not modified:
-        shifted copies are returned.
+        The tables are not resampled (IPA_flight needs every drone fix and each
+        camera frame's own timestamp), only their time is shifted -- and, when the
+        payload computer's clock stepped while recording, the payload tables
+        (Alvium frames, inclinometer) are first put on its clock after the last
+        step, as the synchronizer does. The drone table is the drone GPS of the
+        sync: the .DAT (RTK where it has a solution), else LAGER's telemetry
+        (Matrice 400), else the flight record; its position is in ``lat_deg``,
+        ``lon_deg``, ``h_ell_m``. The Flight passed in is not modified: shifted
+        copies are returned.
 
         Returns
         -------
         (Flight, Camera, dict)
-            Aligned flight, its aligned camera, and the offsets applied (s).
+            Aligned flight, its aligned camera, and the offsets applied (s, each
+            to the payload GPS clock: ``drone``, ``litchi``, ``camera``,
+            ``inclinometer``).
         """
         flight = self.flight
         camera = flight.raw_data.payload_data.camera_obj
         if not use_sync:
             return flight, camera, {}
 
-        if flight.sync_offsets is None:
-            payload = flight.raw_data.payload_data
-            for sensor in ("gps", "inclinometer"):
-                if getattr(payload, sensor, None) is None:
-                    try:
-                        flight.add_sensor_data(sensor)
-                    except Exception as e:  # inclinometer is optional for the sync
-                        logger.warning(f"Could not load payload {sensor} for the sync: {e}")
-            flight.sync()
+        payload = flight.raw_data.payload_data
+        for sensor in ("gps", "inclinometer"):
+            if sensor not in payload:
+                try:
+                    flight.add_sensor_data(sensor)
+                except Exception as e:  # inclinometer is optional for the sync
+                    logger.warning(f"Could not load payload {sensor} for the sync: {e}")
 
-        offsets = flight.sync_offsets or {}
-        if "drone_gps" not in offsets:
+        # The original tables shifted (common_time=False), on a copy: the flight's
+        # own sync_data (e.g. resampled by the user) is left as it is
+        aligned = copy.copy(flight)
+        synced = aligned.sync(common_time=False)
+        offsets = aligned.sync_offsets or {}
+        if "drone" not in synced or "drone_gps" not in offsets:
             raise RuntimeError(
                 "flight.sync() found no drone GPS offset against the payload GPS "
                 "(the drone and payload GPS tracks don't overlap in time -- e.g. a DJI "
                 ".DAT whose clock was never set). Fix the drone clock first, or pass "
                 "use_sync=False to keep the timestamps as they are."
             )
-        drone_dt = float(offsets["drone_gps"]["time_offset"])
-        litchi_dt = float(offsets.get("litchi_gps", {}).get("time_offset", 0.0))
-        # same total as Synchronizer.synchronize: camera->Litchi + Litchi->GPS
-        camera_dt = float(offsets.get("camera", {}).get("time_offset", 0.0)) + litchi_dt
-        applied = {"drone": drone_dt, "litchi": litchi_dt, "camera": camera_dt}
+        if aligned.sync_reference != "payload_gps":
+            logger.warning(
+                "The payload GPS is not the sync reference (%s): times are on the "
+                "drone GPS clock", aligned.sync_reference,
+            )
+        litchi_dt = float(offsets.get("litchi_gps", 0.0))
+        applied = {
+            "drone": float(offsets["drone_gps"]),
+            "litchi": litchi_dt,
+            # camera and inclinometer offsets are relative to Litchi
+            "camera": float(offsets.get("camera", 0.0)) + litchi_dt,
+            "inclinometer": float(offsets.get("inclinometer", 0.0)) + litchi_dt,
+        }
+        if aligned.sync_payload_clock_steps:
+            applied["payload_clock_steps"] = aligned.sync_payload_clock_steps
         logger.info(f"Sync offsets applied (s): {applied}")
 
-        dd = flight.raw_data.drone_data
-        drone = dd.drone.with_columns(pl.col("timestamp") + drone_dt).with_columns(
-            pl.from_epoch((pl.col("timestamp") * 1e6).round().cast(pl.Int64), time_unit="us").alias("datetime")
-        )
-        litchi = dd.litchi
-        if litchi is not None and litchi.height > 0 and "datetime" in litchi.columns:
-            litchi = litchi.with_columns(
-                pl.col("datetime") + pl.duration(microseconds=round(litchi_dt * 1e6))
+        def with_datetime(table: pl.DataFrame) -> pl.DataFrame:
+            # `datetime` = the shifted `timestamp` (the sync only shifts `timestamp`)
+            return table.with_columns(
+                pl.from_epoch((pl.col("timestamp") * 1e6).round().cast(pl.Int64), time_unit="us")
+                .dt.replace_time_zone("UTC")
+                .alias("datetime")
             )
+
+        dd = flight.raw_data.drone_data
+        drone = with_datetime(synced["drone"])
+        # Telemetry (Matrice 400) carries each position forward until the receiver's
+        # next epoch (RTK 5 Hz in rows at ~1 kHz): keep the row where a position first
+        # appears, as pils.drones.sources.telemetry_positions does -- interpolating
+        # the held values would lag the drone by up to one epoch
+        held = (pl.col("lat_deg") == pl.col("lat_deg").shift()) & (
+            pl.col("lon_deg") == pl.col("lon_deg").shift()
+        ) & (pl.col("h_ell_m") == pl.col("h_ell_m").shift())
+        drone = drone.sort("timestamp").filter(~held.fill_null(False))
+        litchi = with_datetime(synced["litchi"]) if "litchi" in synced else dd.litchi
 
         camera = copy.copy(camera)
         table, model = camera.data
-        if table is not None and table.height > 0 and "timestamp" in table.columns:
-            table = table.with_columns(pl.col("timestamp") + camera_dt)
+        if "camera" in synced:
+            # Same rows and columns as the loaded table (camera_obj keeps the
+            # loader's names): only the time is taken from the sync
+            shifted = synced["camera"]["timestamp"]
+            if table is not None and table.height == shifted.len():
+                table = table.with_columns(shifted.alias("timestamp"))
+        elif table is not None and table.height > 0 and "timestamp" in table.columns:
+            table = table.with_columns(pl.col("timestamp") + applied["camera"])
         camera.data = (table, model)
         if camera.tstart is not None:
-            camera.tstart = camera.tstart + datetime.timedelta(seconds=camera_dt)
+            camera.tstart = camera.tstart + datetime.timedelta(seconds=applied["camera"])
 
-        aligned = copy.copy(flight)
         aligned.raw_data = copy.copy(flight.raw_data)
         aligned.raw_data.drone_data = copy.copy(dd)
         aligned.raw_data.drone_data.drone = drone
         aligned.raw_data.drone_data.litchi = litchi
         aligned.raw_data.payload_data = copy.copy(flight.raw_data.payload_data)
         aligned.raw_data.payload_data.camera_obj = camera
+        if "inclinometer" in synced and isinstance(payload["inclinometer"], dict):
+            # The IMX5 INS (the finder's attitude prior) on the payload GPS clock
+            incl = dict(payload["inclinometer"])
+            incl["ins"] = with_datetime(synced["inclinometer"])
+            aligned.raw_data.payload_data.inclinometer = incl
         return aligned, camera, applied
 
     # ------------------------------------------------------------------
@@ -1334,7 +1375,7 @@ class PhotogrammetryAnalysis:
             beam_bock=beam_bock,
         )
         if save_data:
-            self._save_to_hdf5(version)
+            self._save_version(version)
         return version
 
     # ------------------------------------------------------------------
@@ -1399,17 +1440,13 @@ class PhotogrammetryAnalysis:
             params["reference_point"],
             params["video_code"],
         )
-        # GPS/INS pose prior of finder.method = "constellation": RTK base correction and the
-        # IMX5 clock offset (inclinometer -> Litchi -> payload GPS, as the camera shift above)
+        # GPS/INS pose prior of finder.method = "constellation": RTK base correction
         target_finder.gps_offset = params["gps_offset"]
         # per-target colour (CSV "Color" column; None = finder.constellation.target_color)
         target_finder.target_colors = params.get("target_colors")
-        if use_sync:
-            offs = self.flight.sync_offsets or {}
-            target_finder.inclinometer_time_offset = (
-                float(offs.get("inclinometer", {}).get("time_offset", 0.0))
-                + float(sync_offsets.get("litchi", 0.0))
-            )
+        # With use_sync the INS table of the aligned flight is already on the payload
+        # GPS clock (see _synced_inputs): no offset to add
+        target_finder.inclinometer_time_offset = 0.0
         return target_finder
 
     @staticmethod
@@ -1607,36 +1644,43 @@ class PhotogrammetryAnalysis:
             )
 
     # ------------------------------------------------------------------
-    # Versions (HDF5)
+    # Versions (pils.store: proc/photogrammetry/rev_*/)
     # ------------------------------------------------------------------
 
     @property
-    def _hdf5_path(self) -> Path:
+    def _legacy_hdf5_path(self) -> Path:
+        """Versions saved before the parquet store (one HDF5 group per version)."""
         return self.photogrammetry_dir / "photogrammetry_solution.h5"
 
-    def _save_to_hdf5(self, version: PhotogrammetryVersion) -> None:
-        """Store a version: the result as parquet bytes (keeps every dtype) + JSON metadata."""
-        self.photogrammetry_dir.mkdir(parents=True, exist_ok=True)
-        buf = io.BytesIO()
-        version.photogrammetry_data.write_parquet(buf)
-        with h5py.File(self._hdf5_path, "a") as f:
-            if version.version_name in f:
-                del f[version.version_name]
-            group = f.create_group(version.version_name)
-            group.create_dataset("photogrammetry_data", data=np.frombuffer(buf.getvalue(), dtype=np.uint8))
-            if version.beam_bock is not None:
-                buf = io.BytesIO()
-                version.beam_bock.write_parquet(buf)
-                group.create_dataset("beam_bock", data=np.frombuffer(buf.getvalue(), dtype=np.uint8))
-            group.attrs["metadata"] = json.dumps(version.metadata, default=str)
-        logger.info(f"Saved photogrammetry version '{version.version_name}' to {self._hdf5_path}")
+    def _save_version(self, version: PhotogrammetryVersion) -> Path:
+        """Save a version: ``photogrammetry/<version>/`` (see :mod:`pils.store`)."""
+        tables = {"photogrammetry_data": version.photogrammetry_data}
+        if version.beam_bock is not None:
+            tables["beam_bock"] = version.beam_bock
+        path = store.save_version(
+            self.photogrammetry_dir,
+            version.version_name,
+            tables,
+            version.metadata,
+            kind="photogrammetry",
+        )
+        logger.info(f"Saved photogrammetry version '{version.version_name}' to {path}")
+        return path
 
-    def load_version(self, version_name: str) -> PhotogrammetryVersion:
-        if not self._hdf5_path.exists():
-            raise FileNotFoundError(f"HDF5 file not found: {self._hdf5_path}")
-        with h5py.File(self._hdf5_path, "r") as f:
+    def _legacy_versions(self) -> list[str]:
+        if not self._legacy_hdf5_path.exists():
+            return []
+        import h5py  # only for the versions saved before the parquet store
+
+        with h5py.File(self._legacy_hdf5_path, "r") as f:
+            return sorted(f.keys())
+
+    def _load_legacy_version(self, version_name: str) -> PhotogrammetryVersion:
+        import h5py
+
+        with h5py.File(self._legacy_hdf5_path, "r") as f:
             if version_name not in f:
-                raise KeyError(f"Version '{version_name}' not found in {self._hdf5_path}")
+                raise KeyError(f"Version '{version_name}' not found in {self._legacy_hdf5_path}")
             group = f[version_name]
             data = pl.read_parquet(io.BytesIO(group["photogrammetry_data"][()].tobytes()))
             beam_bock = (pl.read_parquet(io.BytesIO(group["beam_bock"][()].tobytes()))
@@ -1644,11 +1688,29 @@ class PhotogrammetryAnalysis:
             metadata = json.loads(group.attrs["metadata"])
         return PhotogrammetryVersion(version_name, data, metadata, beam_bock)
 
+    def load_version(self, version_name: str) -> PhotogrammetryVersion:
+        """Load a saved version (also one saved in the HDF5 file by earlier versions).
+
+        Raises
+        ------
+        KeyError
+            If the version is not saved.
+        """
+        if version_name in store.list_versions(self.photogrammetry_dir):
+            tables, metadata = store.load_version(self.photogrammetry_dir, version_name)
+            return PhotogrammetryVersion(
+                version_name,
+                tables["photogrammetry_data"],  # type: ignore[arg-type]
+                metadata,
+                tables.get("beam_bock"),  # type: ignore[arg-type]
+            )
+        if version_name in self._legacy_versions():
+            return self._load_legacy_version(version_name)
+        raise KeyError(f"Version '{version_name}' not found in {self.photogrammetry_dir}")
+
     def list_versions(self) -> list[str]:
-        if not self._hdf5_path.exists():
-            return []
-        with h5py.File(self._hdf5_path, "r") as f:
-            return sorted(f.keys())
+        """Saved versions, oldest first (parquet revisions and earlier HDF5 ones)."""
+        return sorted(set(store.list_versions(self.photogrammetry_dir)) | set(self._legacy_versions()))
 
     def get_latest_version(self) -> PhotogrammetryVersion | None:
         versions = self.list_versions()

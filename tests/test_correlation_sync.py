@@ -8,58 +8,6 @@ import numpy as np
 import polars as pl
 import pytest
 
-# Core Correlation Functions Tests
-
-
-class TestSubsamplePeak:
-    """Test parabolic interpolation for sub-sample peak detection."""
-
-    def test_subsample_peak_perfect_integer(self):
-        """Test when peak is exactly at an integer index."""
-        from pils.synchronizer import Synchronizer
-
-        # Create correlation with peak at index 50
-        corr = np.zeros(100)
-        corr[50] = 1.0
-        corr[49] = 0.8
-        corr[51] = 0.8
-
-        peak_idx = Synchronizer._find_subsample_peak(corr)
-
-        # Should be very close to 50.0
-        assert abs(peak_idx - 50.0) < 0.1
-
-    def test_subsample_peak_shifted(self):
-        """Test parabolic interpolation with shifted peak."""
-        from pils.synchronizer import Synchronizer
-
-        # Create parabola with peak between indices
-        x = np.arange(100)
-        true_peak = 50.3
-        corr = 1.0 - 0.01 * (x - true_peak) ** 2
-
-        peak_idx = Synchronizer._find_subsample_peak(corr)
-
-        # Should recover true peak within tolerance
-        assert abs(peak_idx - true_peak) < 0.1
-
-    def test_subsample_peak_boundary_handling(self):
-        """Test handling when peak is at array boundary."""
-        from pils.synchronizer import Synchronizer
-
-        # Peak at start
-        corr = np.array([1.0, 0.8, 0.6, 0.4])
-        peak_idx = Synchronizer._find_subsample_peak(corr)
-        assert 0 <= peak_idx <= 1
-
-        # Peak at end
-        corr = np.array([0.4, 0.6, 0.8, 1.0])
-        peak_idx = Synchronizer._find_subsample_peak(corr)
-        assert 2 <= peak_idx <= 3
-
-
-# GPS Offset Detection Tests
-
 
 class TestGPSOffsetDetection:
     """Test GPS TIME offset detection via NED correlation."""
@@ -416,3 +364,54 @@ class TestSynchronizerClass:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestOffsetAccuracy:
+    """The detected offsets recover known clock shifts."""
+
+    @staticmethod
+    def positions(t):
+        lat = 45.0 + 0.002 * (np.sin(0.05 * t) + 0.5 * np.sin(0.11 * t))
+        lon = 10.0 + 0.002 * (np.cos(0.05 * t) + 0.5 * np.cos(0.13 * t))
+        alt = 100.0 + 20.0 * (np.sin(0.03 * t) + 0.3 * np.sin(0.07 * t))
+        return lat, lon, alt
+
+    @pytest.mark.parametrize("shift", [0.0371, 0.3, -1.0, 2.0, 5.0, -7.5])
+    def test_gps_clock_shift(self, shift):
+        from pils.synchronizer import Synchronizer
+
+        t = np.linspace(0, 200, 2000)
+        lat, lon, alt = self.positions(t)
+        # Same positions, source 2 clock ahead by `shift`, 1.5 m lever arm
+        result = Synchronizer._find_gps_offset(
+            t, lat, lon, alt, t[::5] + shift, lat[::5], lon[::5], alt[::5] - 1.5
+        )
+        assert result["time_offset"] == pytest.approx(-shift, abs=2e-3)
+        assert result["up_offset_m"] == pytest.approx(-1.5, abs=0.05)
+
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    @pytest.mark.parametrize("shift", [0.3, 2.0, -4.0])
+    def test_pitch_clock_shift_bias_and_sign(self, shift, sign):
+        from pils.synchronizer import Synchronizer
+
+        t = np.linspace(0, 200, 4000)
+        pitch = -30 + 20 * np.sin(0.2 * t) + 10 * np.sin(0.53 * t)
+        result = Synchronizer._find_pitch_offset(t, pitch, t + shift, sign * pitch + 3)
+        assert result["time_offset"] == pytest.approx(-shift, abs=2e-3)
+        assert result["correlation"] > 0.99
+
+    def test_gps_raster_no_half_period_alias(self):
+        """A raster (triangle-wave east) is not matched to its anti-correlated alias."""
+        import pymap3d as pm
+        from scipy import signal
+
+        from pils.synchronizer import Synchronizer
+
+        t = np.arange(0, 600, 0.1)
+        east = 100 * signal.sawtooth(2 * np.pi * t / 60, 0.5)  # period 60 s
+        lat, lon, alt = pm.enu2geodetic(east, 0 * t, 0 * t + 50, 45.0, 10.0, 0.0)
+        # Source 2 clock 18 s behind: the offset to add to it is -18 s, and
+        # the anti-correlated half-period alias sits at +12 s
+        result = Synchronizer._find_gps_offset(t, lat, lon, alt, t + 18, lat, lon, alt)
+        assert result["time_offset"] == pytest.approx(-18.0, abs=1e-2)
+        assert result["correlation"] > 0.99

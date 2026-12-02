@@ -186,29 +186,37 @@ class BOCKAnalysis:
     def _imu_df(self) -> pd.DataFrame:
         """IMX5 raw IMU: t [s], gx, gy, gz [rad/s], ax, ay, az [m/s^2]."""
         payload = self.flight.raw_data.payload_data
+
+        def imu_table(incl):
+            # "imu" in the pils schema, "IMU" before
+            if isinstance(incl, dict):
+                return next((incl[k] for k in ("imu", "IMU") if k in incl), None)
+            return None
+
         incl = getattr(payload, "inclinometer", None)
-        if not isinstance(incl, dict) or "IMU" not in incl:
+        if imu_table(incl) is None:
             self.flight.add_sensor_data("inclinometer")
             incl = getattr(payload, "inclinometer", None)
-        if not isinstance(incl, dict) or "IMU" not in incl:
+        table = imu_table(incl)
+        if table is None:
             raise ValueError("No IMX5 raw IMU (aux/sensors/*_imu.csv) for this flight.")
 
-        cols = ["timestamp_ns", "pqr_P_rad_s", "pqr_Q_rad_s", "pqr_R_rad_s",
-                "acc_X_m_s2", "acc_Y_m_s2", "acc_Z_m_s2"]
+        # IMX5 CSV names, snake_case in the pils schema (acc_X_m_s2 -> acc_x_m_s2)
+        names = {"t": "timestamp_ns", "gx": "pqr_P_rad_s", "gy": "pqr_Q_rad_s", "gz": "pqr_R_rad_s",
+                 "ax": "acc_X_m_s2", "ay": "acc_Y_m_s2", "az": "acc_Z_m_s2"}
+        names = {k: (v if v in table.columns else v.lower()) for k, v in names.items()}
+        cols = list(names.values())
         # a truncated last line can leave string columns -> cast non-strict, drop non-finite
-        raw = incl["IMU"].select(
+        raw = table.select(
             [pl.col(c).cast(pl.Float64, strict=False) for c in cols]
         ).drop_nulls()
         raw = raw.filter(
             pl.all_horizontal([pl.col(c).is_finite() for c in cols])
-            & (pl.col("timestamp_ns") > 1.5e18)            # corrupted timestamps (before 2017)
+            & (pl.col(names["t"]) > 1.5e18)            # corrupted timestamps (before 2017)
         )
         imu = pd.DataFrame({
-            "t": raw["timestamp_ns"].to_numpy() / 1e9,
-            "gx": raw["pqr_P_rad_s"].to_numpy(), "gy": raw["pqr_Q_rad_s"].to_numpy(),
-            "gz": raw["pqr_R_rad_s"].to_numpy(),
-            "ax": raw["acc_X_m_s2"].to_numpy(), "ay": raw["acc_Y_m_s2"].to_numpy(),
-            "az": raw["acc_Z_m_s2"].to_numpy(),
+            "t": raw[names["t"]].to_numpy() / 1e9,
+            **{k: raw[names[k]].to_numpy() for k in ("gx", "gy", "gz", "ax", "ay", "az")},
         }).sort_values("t").reset_index(drop=True)
         logger.info(f"IMU: {len(imu)} samples, t = {imu.t.min():.3f} - {imu.t.max():.3f}")
         return imu

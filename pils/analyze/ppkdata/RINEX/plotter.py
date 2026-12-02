@@ -1,7 +1,4 @@
-"""
-RINEX Quality Plotter v5
-Feature-Complete Visualization engine for RINEXAnalyzer.
-"""
+"""RINEXPlotter: the plots of a :class:`~pils.analyze.ppkdata.RINEX.analyzer.RINEXAnalyzer`."""
 
 from typing import TYPE_CHECKING
 
@@ -15,9 +12,6 @@ from ..utils import (
     RTKLIB_BANDS,
     GNSSColors,
 )
-
-# Backwards compatibility alias
-RTKLIB_bands = RTKLIB_BANDS
 
 if TYPE_CHECKING:
     from .analyzer import RINEXAnalyzer
@@ -50,10 +44,6 @@ class RINEXPlotter:
         """
         self.analyzer = analyzer
 
-    def _get_arr(self, col):
-        """Extract numpy array from Polars Series."""
-        return col.to_numpy()
-
     def plot_all_frequencies_summary(self, save_path: str | None = None) -> None:
         """Generate 2x2 global dashboard of frequency band metrics.
 
@@ -66,7 +56,8 @@ class RINEXPlotter:
         Args:
             save_path: Output file path (PNG format)
 
-        Examples:
+        Examples
+        --------
             >>> analyzer = RINEXAnalyzer('file.obs')
             >>> analyzer.parse_obs_file()
             >>> plotter = RINEXPlotter(analyzer)
@@ -144,13 +135,14 @@ class RINEXPlotter:
             pool: Frequency pool - 'single' (L1) or 'dual' (L2)
             save_path: Output file path (PNG format)
 
-        Examples:
+        Examples
+        --------
             >>> plotter.plot_skyplot_snr('single', 'skyplot_L1.png')
             >>> plotter.plot_skyplot_snr('dual', 'skyplot_L2.png')
         """
         if self.analyzer.azel_df.is_empty():
             return
-        bands = RTKLIB_bands[pool]
+        bands = RTKLIB_BANDS[pool]
         snr = self.analyzer.get_snr().filter(pl.col("frequency").is_in(bands))
         data = snr.join(self.analyzer.azel_df, on=["time", "satellite"])
         if data.is_empty():
@@ -187,7 +179,7 @@ class RINEXPlotter:
                 sat,
                 fontsize=9,
                 fontweight="bold",
-                bbox=dict(facecolor="white", alpha=0.5, boxstyle="round"),
+                bbox={"facecolor": "white", "alpha": 0.5, "boxstyle": "round"},
             )
 
         ax.set_title(
@@ -211,7 +203,8 @@ class RINEXPlotter:
             pool: Frequency pool - 'single' or 'dual'
             save_path: Output file path
 
-        Examples:
+        Examples
+        --------
             >>> analyzer = RINEXAnalyzer('file.obs')
             >>> analyzer.parse_obs_file()
             >>> analyzer.compute_satellite_azel()
@@ -220,7 +213,7 @@ class RINEXPlotter:
         """
         if self.analyzer.azel_df.is_empty():
             return
-        bands = RTKLIB_bands[pool]
+        bands = RTKLIB_BANDS[pool]
 
         # 1. Prepare SNR Data
         snr = self.analyzer.get_snr().filter(pl.col("frequency").is_in(bands))
@@ -317,7 +310,8 @@ class RINEXPlotter:
             freq_band: Frequency band (e.g., 'L1', 'L2')
             save_path: Output file path
 
-        Examples:
+        Examples
+        --------
             >>> plotter = RINEXPlotter(analyzer)
             >>> plotter.plot_snr_time_series(['G01', 'G05', 'G12'], 'L1', 'snr_gps.png')
         """
@@ -359,7 +353,8 @@ class RINEXPlotter:
             freq_band: Frequency band
             save_path: Output file path
 
-        Examples:
+        Examples
+        --------
             >>> plotter = RINEXPlotter(analyzer)
             >>> plotter.plot_multipath_time_series(['E01', 'E11'], 'E1', 'mp_galileo.png')
         """
@@ -397,7 +392,8 @@ class RINEXPlotter:
             bands: List of frequency bands
             save_path: Output file path
 
-        Examples:
+        Examples
+        --------
             >>> plotter = RINEXPlotter(analyzer)
             >>> plotter.plot_constellation_histograms('G', ['L1', 'L2'], 'gps_hist.png')
         """
@@ -436,7 +432,8 @@ class RINEXPlotter:
             const: Constellation code
             save_path: Output file path
 
-        Examples:
+        Examples
+        --------
             >>> plotter = RINEXPlotter(analyzer)
             >>> plotter.plot_sat_avg_snr_bar('R', 'glonass_snr_bars.png')
         """
@@ -491,11 +488,11 @@ class RINEXPlotter:
         Args:
             save_path: Output file path
 
-        Examples:
+        Examples
+        --------
             >>> plotter = RINEXPlotter(analyzer)
             >>> plotter.plot_cycle_slips('cycle_slips.png')
         """
-        """Restores the detailed scatter plot for Cycle Slips."""
         slips = self.analyzer.detect_cycle_slips()
         if slips.is_empty():
             return
@@ -544,11 +541,12 @@ class RINEXPlotter:
             plt.close()
 
     def plot_global_l1_l2_comparison_hist(self, save_path=None):
+        """Plot histograms of the L1 and L2 SNR of all constellations."""
         snr = self.analyzer.get_snr()
-        l1 = snr.filter(pl.col("frequency").is_in(RTKLIB_bands["single"]))[
+        l1 = snr.filter(pl.col("frequency").is_in(RTKLIB_BANDS["single"]))[
             "value"
         ].to_numpy()
-        l2 = snr.filter(pl.col("frequency").is_in(RTKLIB_bands["dual"]))[
+        l2 = snr.filter(pl.col("frequency").is_in(RTKLIB_BANDS["dual"]))[
             "value"
         ].to_numpy()
 
@@ -565,7 +563,7 @@ class RINEXPlotter:
             plt.close()
 
     def plot_good_satellites_trend(self, epoch_df, save_path=None):
-        """Plots the number of 'Good' satellites per epoch over time."""
+        """Plot the number of 'Good' satellites per epoch over time."""
         if epoch_df.is_empty():
             return
 
@@ -610,7 +608,7 @@ class RINEXPlotter:
             plt.show()
 
     def plot_band_comparison(self, save_path=None):
-        """Grouped bar chart comparing Primary (L1) vs Secondary (L2) SNR for all constellations."""
+        """Plot the Primary (L1) and Secondary (L2) SNR of all constellations."""
         summary = self.analyzer.get_global_frequency_summary()
         if summary.is_empty():
             return

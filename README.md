@@ -5,14 +5,16 @@ A comprehensive Python package for loading, decoding, and analyzing flight data 
 ## Installation
 
 ### Basic Installation
+pils is not on PyPI; it installs from POLOCALC's GitHub repository (private: GitHub
+access needed), with STOUT:
 ```bash
-pip install pils
+pip install "pils @ git+https://github.com/POLOCALC/pils.git@main"
 ```
 
-### With STOUT Support
-```bash
-pip install "pils[stout]"
-```
+### STOUT
+STOUT (POLOCALC's repository) is installed with pils: it owns the data folder's layout
+(`stout.data_layout`: folder names, `flight_`/`plan_`/`rev_` names in UTC, flights in
+`campaigns/` and `field_tests/`), and its database lists the flights. `pils[stout]` still works.
 
 ### Development Installation
 ```bash
@@ -25,44 +27,38 @@ pip install -e ".[dev,stout]"
 
 ## Quick Start
 
-### Load Flight Data
+### Package a flight
 
-```python
-from pils import FlightDataHandler
+```bash
+# Load, synchronize and save a flight, with AZEL for each telescope
+pils package flight_20251208_1927
 
-# Initialize handler
-handler = FlightDataHandler(use_stout=True)
-
-# Load a flight
-flight = handler.load_flight(flight_id='flight-123')
-
-# Access drone telemetry
-drone_data = flight.drone.data
-print(drone_data[['latitude', 'longitude', 'altitude']].head())
-
-# Access payload sensors
-if flight.payload and flight.payload.gps:
-    gps_data = flight.payload.gps.data
-    print(gps_data.head())
+# Convert results saved in HDF5 by earlier versions to parquet (once)
+pils migrate /path/to/flight/proc
 ```
 
-### Load Payload Sensors Only
+### Load and synchronize a flight
 
 ```python
-from pils.datahandler import Payload
+from pils.flight import Flight
 
-# Load all sensors from flight aux folder
-payload = Payload(dirpath='/path/to/flight/aux')
-payload.load_all()
+flight = Flight({
+    "drone_data_folder_path": "/path/to/flight/drone",
+    "aux_data_folder_path": "/path/to/flight/aux",
+})
+flight.add_sensor_data(["gps", "adc", "inclinometer", "lm76", "imu"])
+flight.add_drone_data()
 
-# Access individual sensors
-gps_df = payload.gps.data
-imu_df = payload.imu.accelerometer.data
-adc_df = payload.adc.data
+# Column names follow pils.schema: snake_case with the unit as suffix
+gps = flight.raw_data.payload_data.gps          # lat_deg, lon_deg, h_ell_m, ...
+drone = flight.raw_data.drone_data.drone        # rtk_lat_deg, rtk_h_ell_m, ...
 
-# Synchronize all sensors to common time base
-synchronized = payload.synchronize(target_rate_hz=10.0)
-synchronized.write_parquet('synchronized.parquet')
+sync = flight.sync(target_rate={"drone": 100.0, "payload": 100.0})
+sync["drone"].select("timestamp", "lat_deg", "lon_deg", "h_ell_m")
+
+# Parquet tables with a manifest, one write-once revision per save
+flight.save("/path/to/flight/proc/flight")
+flight = Flight.load("/path/to/flight/proc/flight")
 ```
 
 ### Post-Process GPS with PPK
@@ -122,20 +118,15 @@ The documentation includes:
 
 ## Examples
 
-See the `examples/` folder for comprehensive examples:
+See the `examples/` folder (Jupyter notebooks):
 
-- `pils_examples.ipynb` - Interactive notebook with all major features
-- `ppk_analysis_example.py` - Complete PPK workflow
-- `examples.py` - General usage examples
-
-Run examples:
+- `loader.ipynb` - Loading flights with PathLoader and StoutLoader
+- `gps_comparison_notebook.ipynb` - Comparing the GPS receivers
+- `ppk_stout_analysis.ipynb` - PPK analysis of flights found through STOUT
+- `quick_azel.ipynb` - AZEL of a flight (with `azel_20251206_1304.csv`, a sample output)
 
 ```bash
-# Jupyter notebooks
-jupyter notebook examples/pils_examples.ipynb
-
-# Python scripts
-python examples/ppk_analysis_example.py
+jupyter notebook examples/loader.ipynb
 ```
 
 ## Testing
@@ -172,11 +163,11 @@ black pils/ && isort pils/ && flake8 pils/ && mypy pils/
 
 ## Data Structure
 
-PILS expects data organized as:
+PILS expects data organized as STOUT lays it out (`stout.data_layout`; names in UTC):
 
 ```
 base_data_path/
-└── campaigns/
+└── campaigns/ (or field_tests/, the same below)
     └── Campaign_Name/
         └── 20250115/
             └── flight_20250115_1430/
@@ -204,9 +195,9 @@ base_data_path/
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+
 - polars >= 0.19.0
-- STOUT >= 2.0.0 (optional, for database integration)
+- STOUT >= 2.1.0 (POLOCALC/stout, installed with pils: the data layout and the flight database)
 - RTKLIB (optional, for PPK analysis - requires `rnx2rtkp` binary)
 
 ## License

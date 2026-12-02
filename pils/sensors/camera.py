@@ -1,3 +1,5 @@
+"""Payload camera: video, photos and their time stamps."""
+
 import logging
 import os
 import glob
@@ -338,7 +340,7 @@ class Camera:
 
         self.alvium_log = self._parse_alvium_log(self.logpath)
         # camera_data = read_alvium_log_time(keyphrase="captured.", logfile=self.logpath)
-        camera_data = read_alvium_log_time(self.logpath)
+        camera_data = read_alvium_log_time(keyphrase=None, logfile=self.logpath)
 
         if camera_data.height > 0:
             # naive UTC, like the tstart from _read_alvium_tstart

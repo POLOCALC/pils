@@ -55,7 +55,8 @@ class RTKLIBReport:
             stat_analyzer: Existing STATAnalyzer instance
             plotter: Existing PPKPlotter instance
 
-        Examples:
+        Examples
+        --------
             >>> # From files
             >>> report = RTKLIBReport(pos_file='solution.pos', stat_file='solution.pos.stat')
             >>> # From existing analyzers
@@ -99,10 +100,12 @@ class RTKLIBReport:
             output_dir: Directory for report output
             plot_dir: Subdirectory name for plot assets
 
-        Returns:
+        Returns
+        -------
             Path to generated report file
 
-        Examples:
+        Examples
+        --------
             >>> report = RTKLIBReport(pos_file='solution.pos', stat_file='solution.pos.stat')
             >>> report_path = report.generate('my_report', plot_dir='figures')
             >>> print(f"Report saved to: {report_path}")
@@ -221,10 +224,7 @@ class RTKLIBReport:
             report += "## Constellation-Specific Performance\n"
             for const in constellations:
                 c_full_name = CONSTELLATION_NAMES.get(const, const)
-                if c_full_name:
-                    c_full_name = c_full_name.upper()
-                else:
-                    c_full_name = const.upper()
+                c_full_name = c_full_name.upper() if c_full_name else const.upper()
                 report += f"### {c_full_name} Analysis\n"
 
                 # SNR Time Series
@@ -265,7 +265,7 @@ class RTKLIBReport:
             )
             report += "|---|---|---|---|---|---|\n"
             for row in (
-                sat_stats.sort("p95_resid_phase", descending=False)
+                sat_stats.sort("p95_resid_phase_m", descending=False)
                 .head(10)
                 .iter_rows(named=True)
             ):
@@ -279,7 +279,7 @@ class RTKLIBReport:
             )
             report += "|---|---|---|---|---|---|\n"
             for row in (
-                sat_stats.sort("p95_resid_phase", descending=True)
+                sat_stats.sort("p95_resid_phase_m", descending=True)
                 .head(10)
                 .iter_rows(named=True)
             ):

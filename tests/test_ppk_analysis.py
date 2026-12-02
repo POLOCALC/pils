@@ -5,15 +5,42 @@ Tests the PPKAnalysis and PPKVersion classes for RTKLIB-based
 post-processing of GPS data with smart execution logic.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import polars as pl
 import pytest
 
+from pils import store
 from pils.analyze.ppk import PPKAnalysis, PPKVersion
 from pils.flight import Flight
+
+
+def write_legacy_ppk_version(
+    path: Path,
+    version_name: str,
+    pos_data: pl.DataFrame,
+    stat_data: pl.DataFrame,
+    config_hash: str,
+    revision_path: Path,
+) -> None:
+    """A version in the ppk_solution.h5 layout used before pils.store."""
+    import json
+
+    import h5py
+
+    from .legacy_hdf5_writer import write_table
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "a") as f:
+        group = f.create_group(version_name)
+        write_table(group, "position", pos_data)
+        write_table(group, "statistics", stat_data)
+        group.attrs["config_hash"] = config_hash
+        group.attrs["timestamp"] = "2026-02-01T12:00:00"
+        group.attrs["config_params"] = json.dumps({"pos1-posmode": "kinematic"})
+        group.attrs["revision_path"] = str(revision_path)
 
 
 def create_flight_from_path(flight_path: Path) -> Flight:
@@ -115,7 +142,6 @@ class TestPPKAnalysisInit:
         assert ppk.flight_path == mock_flight.flight_path
         assert ppk.ppk_dir.exists()
         assert ppk.ppk_dir == mock_flight.flight_path / "proc" / "ppk"
-        assert ppk.hdf5_path == ppk.ppk_dir / "ppk_solution.h5"
 
     def test_init_validates_flight_type(self, tmp_path):
         """Test that initialization raises TypeError for non-Flight objects."""
@@ -170,30 +196,30 @@ class TestPPKAnalysisInit:
             PPKAnalysis(flight)
 
 
-class TestPPKAnalysisFromHDF5:
-    """Test PPKAnalysis.from_hdf5 classmethod with Flight objects."""
+class TestPPKAnalysisLoad:
+    """Test PPKAnalysis.load with Flight objects."""
 
-    def test_from_hdf5_with_flight_object(self, mock_flight):
-        """Test from_hdf5 accepts Flight object and extracts flight_path."""
-        ppk = PPKAnalysis.from_hdf5(mock_flight)
+    def test_load_with_flight_object(self, mock_flight):
+        """Test load accepts Flight object and extracts flight_path."""
+        ppk = PPKAnalysis.load(mock_flight)
 
         assert ppk.flight_path == mock_flight.flight_path
         assert ppk.ppk_dir.exists()
         assert isinstance(ppk.versions, dict)
 
-    def test_from_hdf5_validates_flight_type(self, tmp_path):
-        """Test from_hdf5 raises TypeError for non-Flight objects."""
+    def test_load_validates_flight_type(self, tmp_path):
+        """Test load raises TypeError for non-Flight objects."""
         flight_path = tmp_path / "flight_005"
         flight_path.mkdir()
 
         with pytest.raises(TypeError, match="Expected Flight object"):
-            PPKAnalysis.from_hdf5(str(flight_path))
+            PPKAnalysis.load(str(flight_path))
 
         with pytest.raises(TypeError, match="Expected Flight object"):
-            PPKAnalysis.from_hdf5(flight_path)
+            PPKAnalysis.load(flight_path)
 
-    def test_from_hdf5_validates_flight_path_exists(self, tmp_path):
-        """Test from_hdf5 raises ValueError if flight_path is invalid."""
+    def test_load_validates_flight_path_exists(self, tmp_path):
+        """Test load raises ValueError if flight_path is invalid."""
         drone_data_path = tmp_path / "drone"
         drone_data_path.mkdir()
 
@@ -207,7 +233,7 @@ class TestPPKAnalysisFromHDF5:
         with pytest.raises(
             ValueError, match="Flight object must have a valid flight_path"
         ):
-            PPKAnalysis.from_hdf5(flight)
+            PPKAnalysis.load(flight)
 
 
 class TestConfigHashing:
@@ -360,8 +386,8 @@ class TestVersionNaming:
 class TestSmartExecution:
     """Test smart re-run logic for PPK analysis."""
 
-    def test_should_run_when_no_hdf5_exists(self, tmp_path):
-        """Test that analysis runs when no previous HDF5 file exists."""
+    def test_should_run_when_nothing_saved(self, tmp_path):
+        """Test that analysis runs when no previous version exists."""
         flight_path = tmp_path / "flight_001"
         flight_path.mkdir()
         config_file = tmp_path / "test.conf"
@@ -382,15 +408,13 @@ class TestSmartExecution:
         flight = create_flight_from_path(flight_path)
         ppk = PPKAnalysis(flight)
 
-        # Create mock HDF5 file and simulate previous run
-        ppk.hdf5_path.parent.mkdir(parents=True, exist_ok=True)
-        ppk.hdf5_path.touch()
+        # Simulate a previous run
 
         # Mock latest version with same config hash
         config_hash = ppk._hash_config(config_file)
         mock_version = PPKVersion(
             version_name="rev_20260204_120000",
-            pos_data=pl.DataFrame({"lat": [45.0], "lon": [10.0]}),
+            pos_data=pl.DataFrame({"lat_deg": [45.0], "lon_deg": [10.0]}),
             stat_data=pl.DataFrame({"sat": [12]}),
             metadata={"config_hash": config_hash},
             revision_path=ppk.ppk_dir / "rev_20260204_120000",
@@ -410,14 +434,12 @@ class TestSmartExecution:
 
         flight = create_flight_from_path(flight_path)
         ppk = PPKAnalysis(flight)
-        ppk.hdf5_path.parent.mkdir(parents=True, exist_ok=True)
-        ppk.hdf5_path.touch()
 
         # Mock latest version with old config hash
         old_hash = ppk._hash_config(old_config)
         mock_version = PPKVersion(
             version_name="rev_20260204_120000",
-            pos_data=pl.DataFrame({"lat": [45.0]}),
+            pos_data=pl.DataFrame({"lat_deg": [45.0]}),
             stat_data=pl.DataFrame({"sat": [12]}),
             metadata={"config_hash": old_hash},
             revision_path=ppk.ppk_dir / "rev_20260204_120000",
@@ -477,14 +499,14 @@ class TestPPKVersionDataclass:
         pos_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0, 3.0],
-                "lat": [45.0, 45.001, 45.002],
-                "lon": [10.0, 10.001, 10.002],
+                "lat_deg": [45.0, 45.001, 45.002],
+                "lon_deg": [10.0, 10.001, 10.002],
             }
         )
         stat_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0, 3.0],
-                "num_sat": [12, 13, 12],
+                "num_sats": [12, 13, 12],
             }
         )
         metadata = {
@@ -523,12 +545,12 @@ class TestPPKVersionDataclass:
         assert hasattr(version, "revision_path")
 
 
-class TestHDF5Save:
-    """Test HDF5 save operations for PPKVersion."""
+class TestSave:
+    """Saving PPKVersion (pils.store: ppk/<rev>/)."""
 
-    def test_save_version_creates_hdf5_file(self, tmp_path):
-        """Test that saving version creates HDF5 file."""
-        flight_path = tmp_path / "flight_hdf5"
+    def test_save_version_creates_version_dir(self, tmp_path):
+        """Saving writes the revision's manifest and tables."""
+        flight_path = tmp_path / "flight_save"
         flight_path.mkdir()
 
         flight = create_flight_from_path(flight_path)
@@ -538,14 +560,14 @@ class TestHDF5Save:
         pos_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0, 3.0],
-                "lat": [45.0, 45.001, 45.002],
-                "lon": [10.0, 10.001, 10.002],
+                "lat_deg": [45.0, 45.001, 45.002],
+                "lon_deg": [10.0, 10.001, 10.002],
             }
         )
         stat_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0, 3.0],
-                "num_sat": [12, 13, 12],
+                "num_sats": [12, 13, 12],
             }
         )
         version = PPKVersion(
@@ -556,24 +578,23 @@ class TestHDF5Save:
             revision_path=ppk.ppk_dir / "rev_20260204_143022",
         )
 
-        # Save to HDF5
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
-        # Verify file exists
-        assert ppk.hdf5_path.exists()
+        folder = ppk.ppk_dir / "rev_20260204_143022"
+        assert (folder / "manifest.json").is_file()
+        # Nothing is written in HDF5
+        assert not list(ppk.ppk_dir.glob("*.h5"))
 
-    def test_save_version_creates_version_group(self, tmp_path):
-        """Test that saving creates correct version group structure."""
-        import h5py
-
+    def test_save_version_creates_tables(self, tmp_path):
+        """The revision has a position and a statistics table."""
         flight_path = tmp_path / "flight_groups"
         flight_path.mkdir()
 
         flight = create_flight_from_path(flight_path)
         ppk = PPKAnalysis(flight)
 
-        pos_df = pl.DataFrame({"timestamp": [1.0], "lat": [45.0]})
-        stat_df = pl.DataFrame({"timestamp": [1.0], "num_sat": [12]})
+        pos_df = pl.DataFrame({"timestamp": [1.0], "lat_deg": [45.0]})
+        stat_df = pl.DataFrame({"timestamp": [1.0], "num_sats": [12]})
         version = PPKVersion(
             version_name="rev_20260204_143022",
             pos_data=pos_df,
@@ -582,19 +603,15 @@ class TestHDF5Save:
             revision_path=ppk.ppk_dir / "rev_20260204_143022",
         )
 
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
-        # Check HDF5 structure
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            assert "rev_20260204_143022" in f
-            version_group = f["rev_20260204_143022"]
-            assert "position" in version_group
-            assert "statistics" in version_group
+        folder = ppk.ppk_dir / "rev_20260204_143022"
+        assert (folder / "position.parquet").is_file()
+        assert (folder / "statistics.parquet").is_file()
+        assert store.list_versions(ppk.ppk_dir) == ["rev_20260204_143022"]
 
     def test_save_position_dataframe(self, tmp_path):
         """Test that position DataFrame is saved correctly."""
-        import h5py
-
         flight_path = tmp_path / "flight_pos"
         flight_path.mkdir()
 
@@ -604,9 +621,9 @@ class TestHDF5Save:
         pos_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0, 3.0],
-                "lat": [45.0, 45.001, 45.002],
-                "lon": [10.0, 10.001, 10.002],
-                "height": [100.0, 101.0, 102.0],
+                "lat_deg": [45.0, 45.001, 45.002],
+                "lon_deg": [10.0, 10.001, 10.002],
+                "h_ell_m": [100.0, 101.0, 102.0],
             }
         )
         stat_df = pl.DataFrame({"timestamp": [1.0]})
@@ -618,21 +635,13 @@ class TestHDF5Save:
             revision_path=ppk.ppk_dir / "rev_test",
         )
 
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
-        # Verify position data structure
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            pos_group = f["rev_test/position"]
-            assert "timestamp" in pos_group
-            assert "lat" in pos_group
-            assert "lon" in pos_group
-            assert "height" in pos_group
-            assert len(pos_group["timestamp"]) == 3
+        position = pl.read_parquet(ppk.ppk_dir / "rev_test" / "position.parquet")
+        assert position.equals(pos_df)
 
     def test_save_statistics_dataframe(self, tmp_path):
         """Test that statistics DataFrame is saved correctly."""
-        import h5py
-
         flight_path = tmp_path / "flight_stat"
         flight_path.mkdir()
 
@@ -643,7 +652,7 @@ class TestHDF5Save:
         stat_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0],
-                "num_sat": [12, 13],
+                "num_sats": [12, 13],
                 "ratio": [2.5, 3.0],
             }
         )
@@ -655,22 +664,13 @@ class TestHDF5Save:
             revision_path=ppk.ppk_dir / "rev_test2",
         )
 
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
-        # Verify statistics data
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            stat_group = f["rev_test2/statistics"]
-            assert "timestamp" in stat_group
-            assert "num_sat" in stat_group
-            assert "ratio" in stat_group
-            assert len(stat_group["num_sat"]) == 2
+        statistics = pl.read_parquet(ppk.ppk_dir / "rev_test2" / "statistics.parquet")
+        assert statistics.equals(stat_df)
 
-    def test_save_metadata_attrs(self, tmp_path):
-        """Test that metadata is saved as group attributes."""
-        import json
-
-        import h5py
-
+    def test_save_metadata_in_manifest(self, tmp_path):
+        """Test that metadata is saved in the revision manifest."""
         flight_path = tmp_path / "flight_meta"
         flight_path.mkdir()
 
@@ -692,28 +692,18 @@ class TestHDF5Save:
             revision_path=ppk.ppk_dir / "rev_meta_test",
         )
 
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
-        # Verify metadata attributes
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            version_group = f["rev_meta_test"]
-            assert "config_hash" in version_group.attrs
-            assert "timestamp" in version_group.attrs
-            assert "config_params" in version_group.attrs
-            assert "revision_path" in version_group.attrs
-
-            # Check values
-            assert version_group.attrs["config_hash"] == "abc123def456"
-            assert version_group.attrs["timestamp"] == "2026-02-04T14:30:22"
-
-            # Config params should be JSON string
-            config_params = json.loads(version_group.attrs["config_params"])
-            assert config_params["pos1-posmode"] == "kinematic"
+        manifest = store.read_manifest(ppk.ppk_dir / "rev_meta_test")
+        assert manifest["kind"] == "ppk"
+        saved = manifest["metadata"]
+        assert saved["config_hash"] == "abc123def456"
+        assert saved["timestamp"] == "2026-02-04T14:30:22"
+        assert saved["config_params"]["pos1-posmode"] == "kinematic"
+        assert saved["revision_path"] == str(ppk.ppk_dir / "rev_meta_test")
 
     def test_save_multiple_versions(self, tmp_path):
-        """Test saving multiple versions to same HDF5 file."""
-        import h5py
-
+        """Test saving multiple versions."""
         flight_path = tmp_path / "flight_multi"
         flight_path.mkdir()
 
@@ -728,7 +718,7 @@ class TestHDF5Save:
             metadata={"config_hash": "hash1"},
             revision_path=ppk.ppk_dir / "rev_20260204_140000",
         )
-        ppk._save_version_to_hdf5(version1)
+        ppk._save_version(version1)
 
         # Save second version
         version2 = PPKVersion(
@@ -738,19 +728,35 @@ class TestHDF5Save:
             metadata={"config_hash": "hash2"},
             revision_path=ppk.ppk_dir / "rev_20260204_150000",
         )
-        ppk._save_version_to_hdf5(version2)
+        ppk._save_version(version2)
 
-        # Verify both versions exist
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            assert "rev_20260204_140000" in f
-            assert "rev_20260204_150000" in f
+        assert store.list_versions(ppk.ppk_dir) == [
+            "rev_20260204_140000",
+            "rev_20260204_150000",
+        ]
+
+    def test_saved_version_is_not_overwritten(self, tmp_path):
+        """A saved revision does not change: saving it again fails."""
+        flight_path = tmp_path / "flight_once"
+        flight_path.mkdir()
+        ppk = PPKAnalysis(create_flight_from_path(flight_path))
+        version = PPKVersion(
+            version_name="rev_20260204_140000",
+            pos_data=pl.DataFrame({"timestamp": [1.0]}),
+            stat_data=pl.DataFrame({"timestamp": [1.0]}),
+            metadata={},
+            revision_path=ppk.ppk_dir / "rev_20260204_140000",
+        )
+        ppk._save_version(version)
+        with pytest.raises(FileExistsError):
+            ppk._save_version(version)
 
 
-class TestHDF5Load:
-    """Test HDF5 load operations for PPKVersion."""
+class TestLoad:
+    """Loading PPKVersion and PPKAnalysis.load."""
 
-    def test_load_version_from_hdf5(self, tmp_path):
-        """Test loading a version from HDF5."""
+    def test_load_version(self, tmp_path):
+        """Test loading a saved version."""
         flight_path = tmp_path / "flight_load"
         flight_path.mkdir()
 
@@ -761,13 +767,13 @@ class TestHDF5Load:
         pos_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0],
-                "lat": [45.0, 45.001],
+                "lat_deg": [45.0, 45.001],
             }
         )
         stat_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0],
-                "num_sat": [12, 13],
+                "num_sats": [12, 13],
             }
         )
         version = PPKVersion(
@@ -777,10 +783,10 @@ class TestHDF5Load:
             metadata={"config_hash": "loadhash"},
             revision_path=ppk.ppk_dir / "rev_load_test",
         )
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
         # Load it back
-        loaded_version = ppk._load_version_from_hdf5("rev_load_test")
+        loaded_version = ppk._load_version("rev_load_test")
 
         assert loaded_version.version_name == "rev_load_test"
         assert isinstance(loaded_version.pos_data, pl.DataFrame)
@@ -798,14 +804,14 @@ class TestHDF5Load:
         pos_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0, 3.0],
-                "lat": [45.0, 45.001, 45.002],
-                "lon": [10.0, 10.001, 10.002],
+                "lat_deg": [45.0, 45.001, 45.002],
+                "lon_deg": [10.0, 10.001, 10.002],
             }
         )
         stat_df = pl.DataFrame(
             {
                 "timestamp": [1.0, 2.0],
-                "num_sat": [12, 13],
+                "num_sats": [12, 13],
             }
         )
         version = PPKVersion(
@@ -815,21 +821,21 @@ class TestHDF5Load:
             metadata={},
             revision_path=ppk.ppk_dir / "rev_reconstruct",
         )
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
         # Load and verify
-        loaded = ppk._load_version_from_hdf5("rev_reconstruct")
+        loaded = ppk._load_version("rev_reconstruct")
 
         # Check position data
         assert loaded.pos_data.shape == (3, 3)
         assert "timestamp" in loaded.pos_data.columns
-        assert "lat" in loaded.pos_data.columns
-        assert loaded.pos_data["lat"].to_list() == [45.0, 45.001, 45.002]
+        assert "lat_deg" in loaded.pos_data.columns
+        assert loaded.pos_data["lat_deg"].to_list() == [45.0, 45.001, 45.002]
 
         # Check statistics data
         assert loaded.stat_data.shape == (2, 2)
-        assert "num_sat" in loaded.stat_data.columns
-        assert loaded.stat_data["num_sat"].to_list() == [12, 13]
+        assert "num_sats" in loaded.stat_data.columns
+        assert loaded.stat_data["num_sats"].to_list() == [12, 13]
 
     def test_load_version_reconstructs_metadata(self, tmp_path):
         """Test that loaded version has correct metadata."""
@@ -851,18 +857,18 @@ class TestHDF5Load:
             metadata=metadata,
             revision_path=ppk.ppk_dir / "rev_meta_load",
         )
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
 
         # Load and verify metadata
-        loaded = ppk._load_version_from_hdf5("rev_meta_load")
+        loaded = ppk._load_version("rev_meta_load")
 
         assert loaded.metadata["config_hash"] == "metatesthash"
         assert loaded.metadata["timestamp"] == "2026-02-04T15:00:00"
         assert loaded.metadata["config_params"]["pos1-posmode"] == "static"
         assert loaded.metadata["config_params"]["pos1-elmask"] == "10"
 
-    def test_from_hdf5_classmethod(self, tmp_path):
-        """Test loading PPKAnalysis from existing HDF5 file."""
+    def test_load_classmethod(self, tmp_path):
+        """Test loading PPKAnalysis with its saved versions."""
         flight_path = tmp_path / "flight_classmethod"
         flight_path.mkdir()
 
@@ -876,18 +882,19 @@ class TestHDF5Load:
             metadata={"config_hash": "classhash"},
             revision_path=ppk1.ppk_dir / "rev_classmethod",
         )
-        ppk1._save_version_to_hdf5(version)
+        ppk1._save_version(version)
 
-        # Load via classmethod
-        ppk2 = PPKAnalysis.from_hdf5(flight)
+        # Load via classmethod (from_hdf5 is the same)
+        ppk2 = PPKAnalysis.load(flight)
+        assert PPKAnalysis.load(flight).list_versions() == ["rev_classmethod"]
 
         assert isinstance(ppk2, PPKAnalysis)
         assert ppk2.flight_path == flight_path
         assert len(ppk2.versions) == 1
         assert "rev_classmethod" in ppk2.versions
 
-    def test_from_hdf5_loads_all_versions(self, tmp_path):
-        """Test that from_hdf5 loads all stored versions."""
+    def test_load_loads_all_versions(self, tmp_path):
+        """Test that load reads all saved versions."""
         flight_path = tmp_path / "flight_all_versions"
         flight_path.mkdir()
 
@@ -902,27 +909,85 @@ class TestHDF5Load:
                 metadata={"config_hash": f"hash{i}"},
                 revision_path=ppk1.ppk_dir / f"rev_2026020414{i:02d}00",
             )
-            ppk1._save_version_to_hdf5(version)
+            ppk1._save_version(version)
 
         # Load all
-        ppk2 = PPKAnalysis.from_hdf5(flight)
+        ppk2 = PPKAnalysis.load(flight)
 
         assert len(ppk2.versions) == 3
         assert "rev_20260204140000" in ppk2.versions
         assert "rev_20260204140100" in ppk2.versions
         assert "rev_20260204140200" in ppk2.versions
 
-    def test_from_hdf5_no_file_returns_empty(self, tmp_path):
-        """Test that from_hdf5 returns empty PPKAnalysis if no HDF5 file exists."""
-        flight_path = tmp_path / "flight_no_hdf5"
+    def test_load_nothing_saved_returns_empty(self, tmp_path):
+        """Test that load returns an empty PPKAnalysis if nothing is saved."""
+        flight_path = tmp_path / "flight_nothing_saved"
         flight_path.mkdir()
 
         flight = create_flight_from_path(flight_path)
-        ppk = PPKAnalysis.from_hdf5(flight)
+        ppk = PPKAnalysis.load(flight)
 
         assert isinstance(ppk, PPKAnalysis)
         assert len(ppk.versions) == 0
         assert ppk.flight_path == flight_path
+
+    def test_legacy_hdf5_versions_are_loaded_after_pils_migrate(self, tmp_path):
+        """Versions in a ppk_solution.h5 written before the store: read after pils migrate."""
+        flight_path = tmp_path / "flight_legacy"
+        flight_path.mkdir()
+        flight = create_flight_from_path(flight_path)
+        ppk1 = PPKAnalysis(flight)
+
+        # A store version and a legacy one
+        ppk1._save_version(
+            PPKVersion(
+                version_name="rev_20260301_120000",
+                pos_data=pl.DataFrame({"timestamp": [2.0]}),
+                stat_data=pl.DataFrame({"timestamp": [2.0]}),
+                metadata={"config_hash": "new"},
+                revision_path=ppk1.ppk_dir / "rev_20260301_120000",
+            )
+        )
+        # Old names: GPS-time "time", "lat", "Q"; statistics with "tow" only
+        write_legacy_ppk_version(
+            ppk1.ppk_dir / "ppk_solution.h5",
+            "rev_20260201_120000",
+            pl.DataFrame(
+                {
+                    "time": [datetime(2025, 12, 6, 18, 33, 43)],
+                    "lat": [45.0],
+                    "height": [5000.0],
+                    "Q": [2],
+                }
+            ),
+            pl.DataFrame({"tow": [585223.0], "snr": [40.0]}),
+            config_hash="old",
+            revision_path=ppk1.ppk_dir / "rev_20260201_120000",
+        )
+        from pils.migrate import migrate_proc
+
+        assert PPKAnalysis.load(flight).list_versions() == ["rev_20260301_120000"]
+        assert migrate_proc(flight_path / "proc") == ["ppk rev_20260201_120000"]
+
+        ppk2 = PPKAnalysis.load(flight)
+
+        assert ppk2.list_versions() == ["rev_20260201_120000", "rev_20260301_120000"]
+        legacy = ppk2.get_version("rev_20260201_120000")
+        assert legacy is not None
+        assert legacy.metadata["config_hash"] == "old"
+        assert legacy.metadata["config_params"]["pos1-posmode"] == "kinematic"
+        # Renamed to the schema; GPS time (18 leap seconds) to UTC
+        pos = legacy.pos_data
+        assert pos.columns == ["datetime", "timestamp", "lat_deg", "h_ell_m", "quality"]
+        assert pos["datetime"][0] == datetime(2025, 12, 6, 18, 33, 25, tzinfo=UTC)
+        assert (
+            pos["timestamp"][0]
+            == datetime(2025, 12, 6, 18, 33, 25, tzinfo=UTC).timestamp()
+        )
+        stat = legacy.stat_data
+        assert stat["gps_week"].to_list() == [2395]
+        assert stat["timestamp"][0] == pytest.approx(pos["timestamp"][0])
+        assert stat["snr_dbhz"].to_list() == [40.0]
 
 
 class TestVersionManagement:
@@ -949,7 +1014,7 @@ class TestVersionManagement:
                 metadata={},
                 revision_path=ppk.ppk_dir / name,
             )
-            ppk._save_version_to_hdf5(version)
+            ppk._save_version(version)
             ppk.versions[name] = version
 
         versions = ppk.list_versions()
@@ -971,12 +1036,12 @@ class TestVersionManagement:
 
         version = PPKVersion(
             version_name="rev_get_test",
-            pos_data=pl.DataFrame({"timestamp": [1.0], "lat": [45.0]}),
+            pos_data=pl.DataFrame({"timestamp": [1.0], "lat_deg": [45.0]}),
             stat_data=pl.DataFrame({"timestamp": [1.0]}),
             metadata={"config_hash": "gethash"},
             revision_path=ppk.ppk_dir / "rev_get_test",
         )
-        ppk._save_version_to_hdf5(version)
+        ppk._save_version(version)
         ppk.versions["rev_get_test"] = version
 
         retrieved = ppk.get_version("rev_get_test")
@@ -997,100 +1062,17 @@ class TestVersionManagement:
 
         assert result is None
 
-    def test_delete_version_removes_from_dict(self, tmp_path):
-        """Test that delete_version removes from versions dict."""
-        flight_path = tmp_path / "flight_delete_dict"
-        flight_path.mkdir()
-
-        flight = create_flight_from_path(flight_path)
-        ppk = PPKAnalysis(flight)
-
-        version = PPKVersion(
-            version_name="rev_delete_test",
-            pos_data=pl.DataFrame({"timestamp": [1.0]}),
-            stat_data=pl.DataFrame({"timestamp": [1.0]}),
-            metadata={},
-            revision_path=ppk.ppk_dir / "rev_delete_test",
-        )
-        ppk._save_version_to_hdf5(version)
-        ppk.versions["rev_delete_test"] = version
-
-        assert "rev_delete_test" in ppk.versions
-
-        ppk.delete_version("rev_delete_test")
-
-        assert "rev_delete_test" not in ppk.versions
-
-    def test_delete_version_removes_from_hdf5(self, tmp_path):
-        """Test that delete_version removes group from HDF5 file."""
-        import h5py
-
-        flight_path = tmp_path / "flight_delete_hdf5"
-        flight_path.mkdir()
-
-        flight = create_flight_from_path(flight_path)
-        ppk = PPKAnalysis(flight)
-
-        version = PPKVersion(
-            version_name="rev_delete_hdf5",
-            pos_data=pl.DataFrame({"timestamp": [1.0]}),
-            stat_data=pl.DataFrame({"timestamp": [1.0]}),
-            metadata={},
-            revision_path=ppk.ppk_dir / "rev_delete_hdf5",
-        )
-        ppk._save_version_to_hdf5(version)
-        ppk.versions["rev_delete_hdf5"] = version
-
-        # Verify exists in HDF5
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            assert "rev_delete_hdf5" in f
-
-        ppk.delete_version("rev_delete_hdf5")
-
-        # Verify removed from HDF5
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            assert "rev_delete_hdf5" not in f
-
-    def test_delete_version_removes_folder(self, tmp_path):
-        """Test that delete_version removes revision folder from filesystem."""
-        flight_path = tmp_path / "flight_delete_folder"
-        flight_path.mkdir()
-
-        flight = create_flight_from_path(flight_path)
-        ppk = PPKAnalysis(flight)
-
-        # Create revision folder
-        revision_path = ppk.ppk_dir / "rev_delete_folder"
-        revision_path.mkdir()
-        (revision_path / "solution.pos").write_text("test")
-
-        version = PPKVersion(
-            version_name="rev_delete_folder",
-            pos_data=pl.DataFrame({"timestamp": [1.0]}),
-            stat_data=pl.DataFrame({"timestamp": [1.0]}),
-            metadata={},
-            revision_path=revision_path,
-        )
-        ppk._save_version_to_hdf5(version)
-        ppk.versions["rev_delete_folder"] = version
-
-        assert revision_path.exists()
-
-        ppk.delete_version("rev_delete_folder")
-
-        assert not revision_path.exists()
-
 
 class TestRunAnalysisIntegration:
-    """Test run_analysis integration with HDF5 save."""
+    """Test run_analysis integration with saving."""
 
-    @patch("pils.analyze.ppk.subprocess.run")
-    @patch("pils.analyze.ppk.POSAnalyzer")
-    @patch("pils.analyze.ppk.STATAnalyzer")
-    def test_run_analysis_saves_to_hdf5(
+    @patch("pils.analyze.ppk.core.subprocess.run")
+    @patch("pils.analyze.ppk.core.POSAnalyzer")
+    @patch("pils.analyze.ppk.core.STATAnalyzer")
+    def test_run_analysis_saves_version(
         self, mock_stat, mock_pos, mock_subprocess, tmp_path, mock_rtklib_files
     ):
-        """Test that run_analysis automatically saves to HDF5."""
+        """Test that run_analysis automatically saves the version."""
         flight_path, config_path, rover_path, base_path, nav_path = mock_rtklib_files
 
         # Mock subprocess.run to create output files
@@ -1118,7 +1100,7 @@ class TestRunAnalysisIntegration:
         # Mock analyzers
         mock_pos_instance = MagicMock()
         mock_pos_instance.parse.return_value = pl.DataFrame(
-            {"lat": [45.0], "lon": [10.0]}
+            {"lat_deg": [45.0], "lon_deg": [10.0]}
         )
         mock_pos.return_value = mock_pos_instance
 
@@ -1133,18 +1115,15 @@ class TestRunAnalysisIntegration:
             config_path, rover_path, base_path, nav_path, force=True
         )
 
-        # HDF5 file should exist
-        assert ppk.hdf5_path.exists()
+        # The revision is saved, next to the RTKLIB files
+        assert store.list_versions(ppk.ppk_dir) == [version.version_name]
+        folder = ppk.ppk_dir / version.version_name
+        assert (folder / "manifest.json").is_file()
+        assert (folder / "position.parquet").is_file()
 
-        # Version should be in HDF5
-        import h5py
-
-        with h5py.File(ppk.hdf5_path, "r") as f:
-            assert version.version_name in f
-
-    @patch("pils.analyze.ppk.subprocess.run")
-    @patch("pils.analyze.ppk.POSAnalyzer")
-    @patch("pils.analyze.ppk.STATAnalyzer")
+    @patch("pils.analyze.ppk.core.subprocess.run")
+    @patch("pils.analyze.ppk.core.POSAnalyzer")
+    @patch("pils.analyze.ppk.core.STATAnalyzer")
     def test_run_analysis_version_loadable(
         self, mock_stat, mock_pos, mock_subprocess, tmp_path, mock_rtklib_files
     ):
@@ -1173,7 +1152,7 @@ class TestRunAnalysisIntegration:
         # Mock analyzers
         mock_pos_instance = MagicMock()
         mock_pos_instance.parse.return_value = pl.DataFrame(
-            {"lat": [45.0], "lon": [10.0]}
+            {"lat_deg": [45.0], "lon_deg": [10.0]}
         )
         mock_pos.return_value = mock_pos_instance
 
@@ -1187,17 +1166,17 @@ class TestRunAnalysisIntegration:
             config_path, rover_path, base_path, nav_path, force=True
         )
 
-        # Load from HDF5
-        ppk2 = PPKAnalysis.from_hdf5(flight)
+        # Load back
+        ppk2 = PPKAnalysis.load(flight)
         version2 = ppk2.get_version(version1.version_name)
 
         assert version2 is not None
         assert version2.version_name == version1.version_name
         assert version2.metadata["config_hash"] == version1.metadata["config_hash"]
 
-    @patch("pils.analyze.ppk.subprocess.run")
-    @patch("pils.analyze.ppk.POSAnalyzer")
-    @patch("pils.analyze.ppk.STATAnalyzer")
+    @patch("pils.analyze.ppk.core.subprocess.run")
+    @patch("pils.analyze.ppk.core.POSAnalyzer")
+    @patch("pils.analyze.ppk.core.STATAnalyzer")
     def test_run_analysis_multiple_versions_persisted(
         self, mock_stat, mock_pos, mock_subprocess, tmp_path, mock_rtklib_files
     ):
@@ -1227,7 +1206,7 @@ class TestRunAnalysisIntegration:
         # Mock analyzers
         mock_pos_instance = MagicMock()
         mock_pos_instance.parse.return_value = pl.DataFrame(
-            {"lat": [45.0], "lon": [10.0]}
+            {"lat_deg": [45.0], "lon_deg": [10.0]}
         )
         mock_pos.return_value = mock_pos_instance
 
@@ -1256,7 +1235,7 @@ class TestRunAnalysisIntegration:
         assert version1.version_name != version2.version_name
 
         # Load fresh instance
-        ppk2 = PPKAnalysis.from_hdf5(flight)
+        ppk2 = PPKAnalysis.load(flight)
 
         assert len(ppk2.versions) == 2
         assert version1.version_name in ppk2.versions
@@ -1301,7 +1280,7 @@ class TestRevisionFolderCleanup:
         assert len(revision_folders) == 0
 
     @patch("subprocess.run")
-    @patch("pils.analyze.ppk.POSAnalyzer")
+    @patch("pils.analyze.ppk.core.POSAnalyzer")
     def test_cleanup_folder_when_parsing_fails(
         self, mock_pos_analyzer, mock_subprocess, tmp_path
     ):
@@ -1349,8 +1328,8 @@ class TestRevisionFolderCleanup:
         assert len(revision_folders) == 0
 
     @patch("subprocess.run")
-    @patch("pils.analyze.ppk.POSAnalyzer")
-    @patch("pils.analyze.ppk.STATAnalyzer")
+    @patch("pils.analyze.ppk.core.POSAnalyzer")
+    @patch("pils.analyze.ppk.core.STATAnalyzer")
     def test_preserves_folder_on_success(
         self, mock_stat, mock_pos, mock_subprocess, tmp_path
     ):
@@ -1383,7 +1362,7 @@ class TestRevisionFolderCleanup:
 
         # Mock analyzers to succeed
         mock_pos.return_value.parse.return_value = pl.DataFrame(
-            {"lat": [45.0], "lon": [10.0]}
+            {"lat_deg": [45.0], "lon_deg": [10.0]}
         )
         mock_stat.return_value.parse.return_value = pl.DataFrame({"sat": [12]})
 
@@ -1402,3 +1381,36 @@ class TestRevisionFolderCleanup:
         # Revision folder should exist
         assert result.revision_path.exists()
         assert result.revision_path.is_dir()
+
+
+class TestRunInputs:
+    """Inputs are checked before a revision folder is created."""
+
+    def test_missing_rover_creates_no_revision(self, tmp_path):
+        flight_path = tmp_path / "flight_010"
+        flight_path.mkdir()
+        ppk = PPKAnalysis(create_flight_from_path(flight_path))
+        config = tmp_path / "x.conf"
+        config.write_text("pos1-posmode=kinematic\n")
+        assert ppk._run_analysis(config, force=True, optimize=False) is None
+        assert not list(ppk.ppk_dir.glob("rev_*"))
+
+    def test_rover_nav_not_converted(self, tmp_path, monkeypatch):
+        import pils.analyze.ppk.core as core
+
+        flight_path = tmp_path / "flight_011"
+        sensors = flight_path / "aux" / "sensors"
+        sensors.mkdir(parents=True)
+        (sensors / "x_GPS.bin").write_bytes(b"")
+        ppk = PPKAnalysis(create_flight_from_path(flight_path))
+        config = tmp_path / "x.conf"
+        config.write_text("pos1-posmode=kinematic\n")
+
+        def convbin(cmd, check):
+            Path(cmd[cmd.index("-o") + 1]).write_text("obs")  # no .nav
+
+        monkeypatch.setattr(core, "rtklib_binary", lambda name: name)
+        monkeypatch.setattr(core.subprocess, "run", convbin)
+        with pytest.raises(FileNotFoundError, match=r"\.nav"):
+            ppk._run_analysis(config, force=True, optimize=False)
+        assert not list(ppk.ppk_dir.glob("rev_*"))

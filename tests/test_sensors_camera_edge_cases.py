@@ -441,3 +441,43 @@ class TestCameraLogging:
                 "Failed to parse Sony telemetry" in record.message
                 for record in caplog.records
             )
+
+
+class TestAlviumFrameTimestampsLog:
+    """The camera's log from November 2026: frame_timestamps.log."""
+
+    LINES = (
+        "[2026-11-28 16:38:56.885] (INFO): host_time_ns=1795880336884916569 "
+        "camera_time=1000260504000 frame=000000\n"
+        "[2026-11-28 16:38:57.085] (INFO): host_time_ns=1795880337084888336 "
+        "camera_time=1000460503000 frame=000001\n"
+        "[2026-11-28 16:38:57.100] (WARNING): queue full\n"
+        "[2026-11-28 16:38:57.112] (INFO): host_time_ns=1795880337111451156 "
+        "camera_time=1000660508000 frame=000002\n"
+    )
+
+    def load(self, tmp_path, text):
+        camera_dir = tmp_path / "camera"
+        camera_dir.mkdir()
+        (camera_dir / "20261128_154152_alvium.log").write_text(text)
+        camera = Camera(camera_dir, use_photogrammetry=False)
+        camera.load_data()
+        return camera.data
+
+    def test_times_are_the_payload_clock_in_utc_and_frames_their_numbers(
+        self, tmp_path
+    ):
+        df, model = self.load(tmp_path, self.LINES)
+        assert model == "alvium"
+        assert df["frame_num"].to_list() == [0, 1, 2]
+        # host_time_ns: UNIX time, whatever the time zone of the bracketed time
+        assert df["timestamp"][0] == pytest.approx(1795880336.884916569)
+        assert df["camera_time_s"].to_list() == pytest.approx(
+            [1000.260504, 1000.460503, 1000.660508]
+        )
+        assert df.schema["timestamp"] == pl.Float64
+        assert df.schema["frame_num"] == pl.Int64
+
+    def test_a_cut_line_is_passed_over(self, tmp_path):
+        df, _ = self.load(tmp_path, self.LINES + "[2026-11-28 16:38:57.3] host_time_n")
+        assert df.height == 3

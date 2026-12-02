@@ -1,4 +1,24 @@
+"""Payload inclinometer: Kernel-100, InertialSense IMX-5, 2022 payload.
+
+Notes
+-----
+The type comes from ``*_config.yml`` or, without it, from the file names:
+
+| Type | Files | Clock |
+|------|-------|-------|
+| ``imx5`` | ``*_INC_ins.csv``, ``*_INC_imu.csv``, ``*_INC_inl2.csv`` | payload computer |
+| ``kernel`` | ``*_INC.bin``, ``*_INC_<hhmmss>.bin`` (Kernel-100 messages) | log start + sample counter |
+| ``legacy`` | ``*_INC*.pck`` (2022; the 2023 files are empty) | payload computer |
+
+The clock decides how the inclinometer is synchronized (see
+``pils.synchronizer.Synchronizer.add_inclinometer``). CSV lines cut by a
+power loss (an incomplete last line, NUL bytes) are dropped
+(:func:`read_csv_tolerant`); a Kernel file without messages raises
+``ValueError``.
+"""
+
 import glob
+import io
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -7,6 +27,7 @@ from typing import Any, Literal
 import matplotlib.pyplot as plt
 import numpy as np
 import polars as pl
+import yaml
 
 from ..decoders import KERNEL_utils as kernel
 from ..utils.logging_config import get_logger
@@ -18,18 +39,42 @@ from ..utils.tools import (
 
 logger = get_logger(__name__)
 
-# Check if yaml is available for config file reading
-try:
-    import yaml  # noqa: F401
 
-    YAML_AVAILABLE = True
-except ImportError:
-    YAML_AVAILABLE = False
+def read_csv_tolerant(path: str | Path) -> pl.DataFrame:
+    """Read a sensor CSV; lines cut or padded by a power loss are dropped.
+
+    A recording stopped by a power loss can end in the middle of a line or
+    with zeros (NUL bytes); those lines, and any line without the header's
+    number of fields, are left out.
+    """
+    raw = Path(path).read_bytes()
+    if b"\x00" not in raw and raw.endswith(b"\n"):
+        try:
+            return pl.read_csv(raw)
+        except (pl.exceptions.ComputeError, pl.exceptions.NoDataError):
+            pass
+    complete = raw.endswith(b"\n")
+    raw = raw.replace(b"\x00", b"")
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    if not complete and lines:
+        lines = lines[:-1]  # the last line was cut
+    if not lines:
+        return pl.DataFrame()
+    fields = lines[0].count(",")
+    kept = [lines[0]] + [
+        line for line in lines[1:] if line.count(",") == fields and line.strip()
+    ]
+    dropped = len(lines) - len(kept)
+    logger.warning(f"{Path(path).name}: {dropped} incomplete line(s) dropped")
+    # A damaged value left on a complete line becomes null
+    return pl.read_csv(
+        io.StringIO("\n".join(kept)), ignore_errors=True, infer_schema_length=10000
+    )
 
 
 def decode_inclino(inclino_path: str | Path) -> dict[str, list[Any]]:
     """
-    Decodes inclinometer data from a binary file and returns the decoded messages as a dictionary.
+    Decode the Kernel-100 messages of a binary inclinometer file.
 
     Parameters
     ----------
@@ -53,7 +98,6 @@ def decode_inclino(inclino_path: str | Path) -> dict[str, list[Any]]:
     >>> data.keys()
     dict_keys(['Roll', 'Pitch', 'Heading', 'Counter'])
     """
-
     with open(inclino_path, "rb") as fd:
         data = fd.read()
 
@@ -65,14 +109,14 @@ def decode_inclino(inclino_path: str | Path) -> dict[str, list[Any]]:
     for msg in msgs:
         try:
             msg = sequence + msg
-            tmp = kernel.KernelMsg().decode_single(msg, return_dict=True)
+            tmp = kernel.KernelMsg().decode_single(msg)
 
             if not decoded_msg.keys():
-                decoded_msg = {k: [] for k in tmp.keys()}
+                decoded_msg = {k: [] for k in tmp}
 
-            for j in tmp.keys():
+            for j in tmp:
                 decoded_msg[j].append(tmp[j])
-        except Exception as e:
+        except Exception as e:  # Broad: one corrupted message does not lose the rest
             logger.warning(f"Failed to decode inclinometer message: {e}")
             continue
     return decoded_msg
@@ -95,11 +139,6 @@ def detect_inclinometer_type_from_config(dirpath: Path) -> str | None:
     str or None
         'imx5', 'kernel', or None if not found.
     """
-    if not YAML_AVAILABLE:
-        return None
-
-    import yaml as yaml_module
-
     # Find config file - could be in dirpath or parent (aux folder)
     config_files = [p for p in dirpath.glob("*_config.yml") if not p.name.startswith(".")]
 
@@ -108,7 +147,7 @@ def detect_inclinometer_type_from_config(dirpath: Path) -> str | None:
 
     try:
         with open(config_files[0]) as f:
-            config = yaml_module.safe_load(f)
+            config = yaml.safe_load(f)
 
         sensors = config.get("sensors", {})
 
@@ -132,23 +171,24 @@ def detect_inclinometer_type_from_config(dirpath: Path) -> str | None:
                     return "kernel"
 
         # Secondary check: look for specific sensor names
-        for sensor_name in sensors.keys():
+        for sensor_name in sensors:
             if "IMX5" in sensor_name.upper() or "IMX-5" in sensor_name.upper():
                 return "imx5"
             if "KERNEL" in sensor_name.upper() or "INERTIAL" in sensor_name.upper():
                 # Check if there are INC files to determine type
                 return None  # Let file detection handle it
 
-    except Exception as e:
+    except (OSError, yaml.YAMLError, AttributeError) as e:
+        # AttributeError: a section that is not a mapping (empty file)
         logger.warning(f"Failed to detect inclinometer type from config: {e}")
-        pass
 
     return None
 
 
 def detect_inclinometer_type_from_files(dirpath: Path) -> str:
     """
-    Detect the type of inclinometer data available in a directory by file patterns.
+    Detect the type of inclinometer data in a directory from the file names.
+
     This is a fallback when config detection fails.
 
     Parameters
@@ -158,23 +198,55 @@ def detect_inclinometer_type_from_files(dirpath: Path) -> str:
 
     Returns
     -------
-    tuple[str, Optional[str]]
-        Tuple of (inclinometer_type, path_to_file).
-        inclinometer_type is 'imx5', 'kernel', or 'unknown'.
+    str
+        'imx5', 'kernel', 'legacy' (2022-2023 pickles) or 'unknown'.
     """
     # Check for IMX-5 files (CSV format with INC_ prefix)
-
     imx5_ins_files = [p for p in [*dirpath.glob("*_INC_ins.csv"), *dirpath.glob("IMX5*_ins.csv")]
-                      if not p.name.startswith(".")]
+                      if not p.name.startswith(".")]   # skip macOS ._ files
     if imx5_ins_files:
         return "imx5"
 
-    # Check for Kernel files (binary INC.bin format)
-    kernel_files = [p for p in dirpath.glob("*_INC.bin") if not p.name.startswith(".")]
+    # Check for Kernel files (binary INC.bin format, or INC_<time>.bin)
+    kernel_files = [p for p in [*dirpath.glob("*_INC.bin"), *dirpath.glob("*_INC_*.bin")]
+                    if not p.name.startswith(".")]
     if kernel_files:
         return "kernel"
 
+    # 2022 and 2023 payloads: pickle files
+    if list(dirpath.glob("*_INC.pck")) + list(dirpath.glob("*_INC_*.pck")):
+        return "legacy"
+
     return "unknown"
+
+
+class LegacyInclinometer:
+    """Kernel inclinometer recorded by the 2022 and 2023 payloads (``*.pck``).
+
+    Stamped with the payload computer's clock; see
+    :func:`pils.sensors.legacy.read_legacy_inclinometer`.
+    """
+
+    def __init__(self, path: Path, logpath: str | None = None) -> None:
+        self.path = Path(path)
+        self.logpath = logpath
+        self.tstart = None
+        self.data: pl.DataFrame | None = None
+
+    def load_data(self) -> None:
+        """Load the pickle files of the folder.
+
+        Raises
+        ------
+        FileNotFoundError
+            If the folder has no ``*_INC*.pck`` file.
+        """
+        from .legacy import read_legacy_inclinometer
+
+        data = read_legacy_inclinometer(self.path)
+        if data is None:
+            raise FileNotFoundError(f"No inclinometer file (*_INC*.pck) in {self.path}")
+        self.data = data
 
 
 class IMX5Inclinometer:
@@ -233,9 +305,9 @@ class IMX5Inclinometer:
         timestamp and datetime columns from timestamp_ns.
         """
         if self.ins_path is None:
-            return None
+            return
 
-        df = pl.read_csv(self.ins_path)
+        df = read_csv_tolerant(self.ins_path)
 
         # Convert radians to degrees for attitude
         cols_to_add = []
@@ -266,9 +338,9 @@ class IMX5Inclinometer:
         Creates timestamp and datetime columns from timestamp_ns.
         """
         if self.imu_path is None:
-            return None
+            return
 
-        df = pl.read_csv(self.imu_path)
+        df = read_csv_tolerant(self.imu_path)
 
         cols_to_add = []
         # Create timestamp from timestamp_ns
@@ -300,9 +372,9 @@ class IMX5Inclinometer:
             INL2 data with quaternions, ECEF position, and bias estimates.
         """
         if self.inl2_path is None:
-            return None
+            return
 
-        df = pl.read_csv(self.inl2_path)
+        df = read_csv_tolerant(self.inl2_path)
 
         cols_to_add = []
         # Create timestamp from timestamp_ns
@@ -331,9 +403,7 @@ class IMX5Inclinometer:
 
 
 class KernelInclinometer:
-    """
-    Decoder for Kernel-100 inclinometer data (binary format).
-    """
+    """Decoder for Kernel-100 inclinometer data (binary format)."""
 
     def __init__(self, path: Path, logpath: str | None = None) -> None:
         """
@@ -342,10 +412,18 @@ class KernelInclinometer:
         Parameters
         ----------
         path : Path
-            Path to the Kernel binary file (*_INC.bin).
+            Path to the Kernel binary file (``*_INC.bin``, ``*_INC_<time>.bin``)
+            or to the sensors folder that contains it.
         logpath : Optional[str], optional
             Path to log file for timing information (optional).
+
+        A folder without a Kernel file raises FileNotFoundError on
+        :meth:`load_data`.
         """
+        path = Path(path)
+        if path.is_dir():
+            files = sorted(path.glob("*_INC.bin")) or sorted(path.glob("*_INC_*.bin"))
+            path = files[0] if files else path
         self.path = path
         if logpath is not None:
             self.logpath = logpath
@@ -378,10 +456,9 @@ class KernelInclinometer:
                 tstart, _ = read_log_time(keyphrase=keyphrase, logfile=logfile)
                 if tstart is None:
                     continue
-                else:
-                    self.tstart = tstart
-                    break
-            except Exception as e:
+                self.tstart = tstart
+                break
+            except (OSError, ValueError) as e:
                 logger.warning(
                     f"Couldn't find start time from logfile. Skipping datetime conversion. Error: {e}"
                 )
@@ -395,8 +472,14 @@ class KernelInclinometer:
         to keep only valid measurements. Euler angles are renamed to match
         drone convention (roll/pitch/yaw).
         """
+        if Path(self.path).is_dir():
+            raise FileNotFoundError(
+                f"No Kernel inclinometer file (*_INC*.bin) in {self.path}"
+            )
         # Load data from binary decoder
         decoded = decode_inclino(self.path)
+        if not decoded:
+            raise ValueError(f"No Kernel inclinometer messages in {self.path}")
         inclino_data = pl.DataFrame(decoded)
 
         # Detect counter wrap-arounds (where counter resets)
@@ -467,8 +550,10 @@ class KernelInclinometer:
 
 class Inclinometer:
     """
-    Unified inclinometer class that auto-detects and loads either
-    Kernel-100 (binary) or IMX-5 (CSV) inclinometer data.
+    Inclinometer of any payload: Kernel-100, IMX-5 or 2022 pickle files.
+
+    The type is detected (see the module) and the matching decoder loads the
+    data.
 
     Parameters
     ----------
@@ -484,7 +569,7 @@ class Inclinometer:
         self,
         path: Path,
         logpath: str | None = None,
-        sensor_type: Literal["kernel", "imx5"] | None = None,
+        sensor_type: Literal["kernel", "imx5", "legacy"] | None = None,
     ) -> None:
         self._lookout_path = path
 
@@ -496,7 +581,9 @@ class Inclinometer:
         logger.info(f"Inclinometer sensor type: {self.sensor_type}")
 
         self.logpath = logpath
-        self._decoder: KernelInclinometer | IMX5Inclinometer | None = None
+        self._decoder: (
+            KernelInclinometer | IMX5Inclinometer | LegacyInclinometer | None
+        ) = None
 
         # Initialize the appropriate decoder
         self._init_decoder()
@@ -522,34 +609,8 @@ class Inclinometer:
             self._decoder = KernelInclinometer(self._lookout_path, self.logpath)
         elif self.sensor_type == "imx5":
             self._decoder = IMX5Inclinometer(self._lookout_path, self.logpath)
-
-    @property
-    def tstart(self):
-        """Get start time (Kernel only)."""
-        if isinstance(self._decoder, KernelInclinometer):
-            return self._decoder.tstart
-        return None
-
-    @property
-    def ins_data(self) -> pl.DataFrame | None:
-        """Get INS data (IMX-5 only)."""
-        if isinstance(self._decoder, IMX5Inclinometer):
-            return self._decoder.data["INS"]
-        return None
-
-    @property
-    def imu_data(self) -> pl.DataFrame | None:
-        """Get IMU data (IMX-5 only)."""
-        if isinstance(self._decoder, IMX5Inclinometer):
-            return self._decoder.data["IMU"]
-        return None
-
-    @property
-    def inl2_data(self) -> pl.DataFrame | None:
-        """Get INL2 data (IMX-5 only)."""
-        if isinstance(self._decoder, IMX5Inclinometer):
-            return self._decoder.data["INL2"]
-        return None
+        elif self.sensor_type == "legacy":
+            self._decoder = LegacyInclinometer(self._lookout_path, self.logpath)
 
     def load_data(self) -> None:
         """Load inclinometer data using the detected decoder.
@@ -562,7 +623,8 @@ class Inclinometer:
         if self._decoder is None:
             raise ValueError(
                 f"No inclinometer data found at {self._lookout_path}. "
-                "Expected either *_INC.bin (Kernel) or *_INC_*.csv (IMX-5) files."
+                "Expected *_INC.bin (Kernel), *_INC_*.csv (IMX-5) or *_INC*.pck "
+                "(2022-2023) files."
             )
 
         self._decoder.load_data()
