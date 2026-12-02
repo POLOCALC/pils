@@ -81,26 +81,44 @@ def _decoder(table: dict, block: Any, kind: str):
     return table[_key(name)]
 
 
-def load_telemetry(folder: str | Path) -> Telemetry:
+def load_telemetry(
+    folder: str | Path, data_folders: list[str | Path | None] | None = None
+) -> Telemetry:
     """Decode the drone and gimbal logs of a data folder, the decoders chosen by its YAML.
 
-    A configured device whose log is not in the folder is left None and named in
+    Each log is looked for in ``folder`` (the YAML's) and then in
+    ``data_folders``, in order: a flight whose YAML is in ``aux/`` and whose
+    ``<prefix>_uav_telemetry.bin`` is in ``drone/`` (e.g. next to an empty
+    ``<prefix>_lager.yml``) is read too.
+
+    A configured device whose log is in none of them is left None and named in
     ``missing``; an unknown device name raises ``ValueError``.
     """
     folder = Path(folder)
     config, config_file = read_config(folder)
     result = Telemetry(config=config, config_file=config_file)
+    candidates = [folder]
+    for extra in data_folders or []:
+        if extra and Path(extra).is_dir() and Path(extra) not in candidates:
+            candidates.append(Path(extra))
     for kind, table in (("uav", UAV_DECODERS), ("gimbal", GIMBAL_DECODERS)):
         if kind not in config:
             continue
         decoder = _decoder(table, config[kind], kind)
         setattr(result, f"{kind}_model", str(config[kind]["name"]))
-        loader = decoder(folder)
-        try:
-            loader.load_data()
-        except FileNotFoundError as e:
-            logger.warning("%s", e)
+        errors = []
+        for candidate in candidates:
+            loader = decoder(candidate)
+            try:
+                loader.load_data()
+            except FileNotFoundError as e:
+                errors.append(str(e))
+                continue
+            if candidate != folder:
+                logger.info("%s log read from %s (YAML in %s)", kind, candidate, folder)
+            setattr(result, kind, loader)
+            break
+        else:
+            logger.warning("%s", "; ".join(errors))
             result.missing.append(kind)
-            continue
-        setattr(result, kind, loader)
     return result

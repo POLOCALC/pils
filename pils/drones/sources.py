@@ -108,7 +108,7 @@ def load_extra_sources(
     lager = find_lager_folder(roots)
     if lager is not None:
         try:
-            t = load_telemetry(lager)
+            t = load_telemetry(lager, data_folders=list(roots))
         except (ValueError, OSError) as e:
             logger.warning("LAGER telemetry in %s not decoded: %s", lager, e)
             info["errors"]["lager"] = str(e)
