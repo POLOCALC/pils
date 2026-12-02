@@ -101,7 +101,7 @@ def detect_inclinometer_type_from_config(dirpath: Path) -> str | None:
     import yaml as yaml_module
 
     # Find config file - could be in dirpath or parent (aux folder)
-    config_files = list(dirpath.glob("*_config.yml"))
+    config_files = [p for p in dirpath.glob("*_config.yml") if not p.name.startswith(".")]
 
     if not config_files:
         return None
@@ -164,12 +164,13 @@ def detect_inclinometer_type_from_files(dirpath: Path) -> str:
     """
     # Check for IMX-5 files (CSV format with INC_ prefix)
 
-    imx5_ins_files = list(dirpath.glob("*_INC_ins.csv")) + list(dirpath.glob("IMX5*_ins.csv"))
+    imx5_ins_files = [p for p in [*dirpath.glob("*_INC_ins.csv"), *dirpath.glob("IMX5*_ins.csv")]
+                      if not p.name.startswith(".")]
     if imx5_ins_files:
         return "imx5"
 
     # Check for Kernel files (binary INC.bin format)
-    kernel_files = list(dirpath.glob("*_INC.bin"))
+    kernel_files = [p for p in dirpath.glob("*_INC.bin") if not p.name.startswith(".")]
     if kernel_files:
         return "kernel"
 
@@ -220,7 +221,8 @@ class IMX5Inclinometer:
         Optional[str]
             Path to first matching file, or None if not found.
         """
-        files = glob.glob(os.path.join(self.dirpath, pattern))
+        files = sorted(f for f in glob.glob(os.path.join(self.dirpath, pattern))
+                       if not os.path.basename(f).startswith("."))   # skip macOS ._ files
         return files[0] if files else None
 
     def load_ins(self) -> None:

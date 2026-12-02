@@ -139,7 +139,7 @@ class ADC:
             If None, attempts to read from config.yml in the same folder.
             Defaults to 16 if not found.
         """
-        files = list(path.glob("*"))
+        files = [f for f in path.glob("*") if not f.name.startswith(".")]   # skip macOS ._ files
 
         for f in files:
             if f.name.lower().endswith("adc.bin"):
@@ -181,7 +181,8 @@ class ADC:
 
         # Look for config file in the same directory as the ADC file
         adc_dir = os.path.dirname(self.data_path)
-        config_files = glob.glob(os.path.join(adc_dir, "*_config.yml"))
+        config_files = [f for f in glob.glob(os.path.join(adc_dir, "*_config.yml"))
+                        if not os.path.basename(f).startswith(".")]
 
         if not config_files:
             # Also try just config.yml

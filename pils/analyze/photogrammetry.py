@@ -62,6 +62,10 @@ class PhotogrammetryConfig:
         Explicit camera model key (e.g. ``"sony"`` or ``"alvium"``).
         If ``None``, the top-level ``camera`` key of the YAML, else the single
         camera block present in the YAML.
+    lens : str | int | None
+        Lens focal length (e.g. ``12`` or ``"25"``, a trailing ``"mm"`` is accepted): the
+        ``<camera>_camera_<lens>`` block is used (e.g. ``alvium_camera_25``). If ``None``, the
+        top-level ``lens`` key of the YAML. Cameras without lens blocks use ``<camera>_camera``.
 
     Attributes
     ----------
@@ -76,7 +80,8 @@ class PhotogrammetryConfig:
         Full parsed YAML content.
     """
 
-    def __init__(self, config_path: str | Path, camera_model: str | None = None) -> None:
+    def __init__(self, config_path: str | Path, camera_model: str | None = None,
+                 lens: str | int | None = None) -> None:
         import yaml
 
         self.config_path = Path(config_path)
@@ -84,6 +89,8 @@ class PhotogrammetryConfig:
             raise FileNotFoundError(f"Config file not found: {self.config_path}")
 
         self.camera_model = camera_model
+        self.lens = lens
+        self.camera_block: str | None = None
 
         # text kept as read: stored verbatim in the version metadata (config_yaml)
         self.raw_text = self.config_path.read_text()
@@ -107,11 +114,14 @@ class PhotogrammetryConfig:
 
         return plain({
             "camera_model": self.camera_model,
+            "lens": self.lens,
+            "camera_block": self.camera_block,
             "camera_matrix": self.camera_matrix,
             "distortion_coeffs": self.distortion_coeffs,
             "mount_rotation_zyx_deg": self.mount_rotation_zyx_deg,
             "reference_point": self.reference_point,
             "dji_base_logged": self.dji_base_logged,
+            "rtk_base": self.rtk_base,
             "lever_arm_enu": self.lever_arm_enu,
             "finder": self.finder,
             "target_filter": self.target_filter,
@@ -144,28 +154,16 @@ class PhotogrammetryConfig:
     #     self.polarization = pipeline.get("polarization", {})
 
     def _parse(self) -> None:
-        model_key = self._resolve_camera_model()
-        cam = self.raw.get(model_key, {})
-        if not cam:
-            raise ValueError(
-                f"Camera calibration block '{model_key}' not found in {self.config_path}"
-            )
-        self.camera_matrix = np.array(cam["camera_matrix"], dtype=np.float64)
-        self.distortion_coeffs = np.array(cam["distortion_coeffs"], dtype=np.float64)
-
-        # Mount correction for the yaw/pitch/roll (AttitudeReconstruction): scipy "ZYX" [z, y, x]
-        # deg about the camera axes. Missing -> the camera's usual mount (Sony +90 deg about the LOS).
-        mount = cam.get("mount_rotation_zyx_deg")
-        if mount is None:
-            mount = DEFAULT_MOUNT_ROTATION_ZYX_DEG.get(self.camera_model, [0.0, 0.0, 0.0])
-        self.mount_rotation_zyx_deg = np.array(mount, dtype=np.float64).reshape(3)
-
+        self._load_camera_block(self._resolve_camera_model())
         pipeline = self.raw.get("pipeline", {})
         self.reference_point = np.array(pipeline["reference_point"], dtype="double")
 
         # ← ADD THIS
         raw_base = pipeline.get("dji_base_logged")
         self.dji_base_logged = np.array(raw_base, dtype="double") if raw_base is not None else None
+        # Which DJI RTK base the drone used, as named in the CSV ("M400", "oldM600", "newM600", ...):
+        # GenParamFile reads "<rtk_base>_base" / "<rtk_base>_base_broadcast". None -> old CSV format.
+        self.rtk_base = pipeline.get("rtk_base")
 
         raw_lever_arm = pipeline.get("lever_arm_enu")
         self.lever_arm_enu = np.array(raw_lever_arm, dtype="double") if raw_lever_arm is not None else None
@@ -180,6 +178,46 @@ class PhotogrammetryConfig:
         # step p7, Gaussian horn beam projected with the p6 solution (missing block -> p7 skipped)
         self.beam = pipeline.get("beam") or {}
 
+    def _load_camera_block(self, key: str) -> None:
+        cam = self.raw.get(key, {})
+        if not cam:
+            raise ValueError(f"Camera calibration block '{key}' not found in {self.config_path}")
+        self.camera_block = key
+        self.camera_matrix = np.array(cam["camera_matrix"], dtype=np.float64)
+        self.distortion_coeffs = np.array(cam["distortion_coeffs"], dtype=np.float64)
+        # Mount correction for the yaw/pitch/roll (AttitudeReconstruction): scipy "ZYX" [z, y, x]
+        # deg about the camera axes. Missing -> the camera's usual mount (Sony +90 deg about the LOS).
+        mount = cam.get("mount_rotation_zyx_deg")
+        if mount is None:
+            mount = DEFAULT_MOUNT_ROTATION_ZYX_DEG.get(self.camera_model, [0.0, 0.0, 0.0])
+        self.mount_rotation_zyx_deg = np.array(mount, dtype=np.float64).reshape(3)
+
+    @property
+    def lens_auto(self) -> bool:
+        """True while `lens: auto` is unresolved (run_analysis picks the lens per flight)."""
+        return self.lens == "auto"
+
+    def lens_candidates(self) -> dict:
+        """{lens: (camera_matrix, distortion_coeffs)} of every `<camera>_camera_<lens>` block."""
+        base = f"{self.camera_model}_camera_"
+        return {k[len(base):]: (np.array(v["camera_matrix"], dtype=np.float64),
+                                np.array(v["distortion_coeffs"], dtype=np.float64))
+                for k, v in self.raw.items() if k.startswith(base) and isinstance(v, dict)}
+
+    def with_lens(self, lens) -> "PhotogrammetryConfig":
+        """Copy of this config on the `<camera>_camera_<lens>` block; changes made after loading (e.g.
+        finder.method forced to "constellation", refine_threshold from the colour tuner) are kept."""
+        import copy
+
+        lens = str(lens).strip().lower().removesuffix("mm")
+        key = f"{self.camera_model}_camera_{lens}"
+        if key not in self.raw:
+            raise ValueError(f"No calibration block {key!r} in {self.config_path}")
+        new = copy.deepcopy(self)
+        new.lens = lens
+        new._load_camera_block(key)
+        return new
+
     def _resolve_camera_model(self) -> str:
         model = normalize_camera_model(self.camera_model) or self._camera_in_yaml(self.raw)
         if model is None:
@@ -188,7 +226,37 @@ class PhotogrammetryConfig:
                 "Add `camera: sony` / `camera: alvium` to it or pass camera_model= to PhotogrammetryConfig."
             )
         self.camera_model = model
-        return f"{model}_camera"
+
+        # Lens: lens= argument, else the top-level `lens` key. Block `<model>_camera_<lens>`
+        # (e.g. alvium_camera_25) if present, else the lens-less `<model>_camera` (e.g. sony_camera).
+        if self.lens is None and self.raw.get("lens") is not None:
+            self.lens = self.raw["lens"]
+        lens = None if self.lens is None else str(self.lens).strip().lower().removesuffix("mm")
+        self.lens = lens
+        base = f"{model}_camera"
+        lens_blocks = sorted(k for k in self.raw if k.startswith(f"{base}_"))
+        if lens == "auto":
+            if lens_blocks:          # placeholder block until run_analysis picks the lens (with_lens)
+                key = lens_blocks[0]
+                self.camera_block = key
+                return key
+            self.lens = lens = None  # camera without lens blocks (sony): nothing to choose
+        if lens is not None and f"{base}_{lens}" in self.raw:
+            key = f"{base}_{lens}"
+        elif base in self.raw:
+            key = base
+        elif lens is None and lens_blocks:
+            raise ValueError(
+                f"{self.config_path} has lens-specific blocks {lens_blocks} for camera {model!r}: "
+                "set the top-level `lens` key or pass lens= / --lens."
+            )
+        else:
+            raise ValueError(
+                f"No calibration block for camera {model!r}, lens {lens!r} in {self.config_path} "
+                f"(available: {lens_blocks or 'none'})."
+            )
+        self.camera_block = key
+        return key
 
     @staticmethod
     def _camera_in_yaml(raw: dict) -> str | None:
@@ -209,17 +277,20 @@ class PhotogrammetryConfig:
     def __repr__(self) -> str:
         return (
             f"PhotogrammetryConfig(config={self.config_path}, camera={self.camera_model}, "
+            f"block={self.camera_block}, "
             f"camera_matrix={self.camera_matrix.shape})"
         )
 
 
-def load_flight_camera(flight: Flight, camera_model: str | None = None):
+def load_flight_camera(flight: Flight, camera_model: str | None = None,
+                       images_dir: str | Path | None = None):
     """Load the flight's camera for the pipeline and return its ``Camera`` object.
 
     ``camera_model`` (usually ``PhotogrammetryConfig.camera_model``, config key ``camera``):
     ``"sony"`` loads the ``.mp4`` of aux/camera; ``"alvium"`` the image sequence, converting the
     recorded aux/camera/frame_*.raw to proc/images/frame_*.png first if there are no png yet;
     None: Sony if there is an ``.mp4``, else Alvium.
+    ``images_dir``: where the Alvium png are (written to / read from); None = proc/images.
     """
     camera_model = normalize_camera_model(camera_model)
     aux = Path(flight.flight_info["aux_data_folder_path"])
@@ -227,8 +298,10 @@ def load_flight_camera(flight: Flight, camera_model: str | None = None):
     has_mp4 = cam_dir.is_dir() and any(p.suffix.lower() == ".mp4" for p in cam_dir.iterdir())
     if cam_dir.is_dir() and (camera_model == "alvium" or (camera_model is None and not has_mp4)):
         from IPA_flight.IPA_flight.utils import convert_alvium_raw_frames
-        convert_alvium_raw_frames(cam_dir, aux.parent / "proc" / "images")  # no-op if the png exist
-    flight.add_camera_data(use_photogrammetry=False, camera_model=camera_model)
+        out_dir = Path(images_dir) if images_dir is not None else aux.parent / "proc" / "images"
+        convert_alvium_raw_frames(cam_dir, out_dir)  # no-op if the png exist
+    flight.add_camera_data(use_photogrammetry=False, camera_model=camera_model,
+                           images_dir=images_dir)
     return flight.raw_data.payload_data.camera_obj
 
 
@@ -554,6 +627,9 @@ class PhotogrammetryAnalysis:
 
         # ── 2. Build TargetFinder from first valid flight's params ─────────
         first_flight = valid_flights[0][1]
+        if getattr(config, "lens_auto", False):
+            raise ValueError("lens: auto is resolved per flight (run_analysis); the multi-video tracking uses one "
+                             "camera matrix for every video -- set `lens` (or lens=) for this run.")
         # params = GenParamFile.GeoPlot(
         #     csv_file=str(csv_file),
         #     reference_point=config.reference_point,
@@ -567,6 +643,7 @@ class PhotogrammetryAnalysis:
                 reference_point=config.reference_point,
                 flight=first_flight,                   # ← fix 1: use first_flight
                 dji_base_logged=getattr(config, "dji_base_logged", None),
+                rtk_base=PhotogrammetryAnalysis._resolve_rtk_base(config, first_flight, csv_file)[0],
             )
 
         geodetic_targets_filtered = (
@@ -845,9 +922,10 @@ class PhotogrammetryAnalysis:
         config : PhotogrammetryConfig
             Loaded config carrying camera intrinsics and pipeline parameters.
         output_dir : str | Path | None
-            None (default): ``<flight>/proc/photogrammetry/``. Otherwise a root
-            folder, in which a per-flight subfolder is created (the layout of
-            earlier runs, e.g. ``<day>/proc/<flight_name>/``).
+            None (default): ``<flight>/proc/photogrammetry/``. Otherwise the day folder of a campaign
+            layout elsewhere (e.g. a copy on another drive): results go to
+            ``<output_dir>/<flight_name>/proc/photogrammetry/``, the version file
+            (``photogrammetry_solution.h5``) included -- nothing is written in the flight's own folder.
         gps_offset : list[float] | None
             Optional RTK base correction ``[dlat, dlon, dalt]`` in geodetic
             degrees/metres (surveyed base minus DJI-logged base), added to
@@ -857,7 +935,7 @@ class PhotogrammetryAnalysis:
             (see ``GenParamFile.GeoPlot``); it is NOT an ENU-metres offset.
         check_results : str | Path | None
             If set, diagnostic plots are saved here.
-            Defaults to ``<output_dir>/<flight_name>/plots/``.
+            Defaults to ``<results folder>/plots/``.
         start_from_dict : str | Path | None
             Path to an intermediate ``.ecsv`` to resume from mid-pipeline.
         precomputed_targets : pd.DataFrame | pl.DataFrame | None
@@ -927,20 +1005,21 @@ class PhotogrammetryAnalysis:
         if output_dir is None:
             output_dir = self.photogrammetry_dir
         else:
-            output_dir = Path(output_dir) / flight_name
+            # <output_dir> = day folder of the campaign layout: <day>/<flight>/proc/photogrammetry, and the
+            # version file there too (get_latest_version / list_versions of this object then read it back)
+            output_dir = Path(output_dir) / flight_name / "proc" / "photogrammetry"
+            self.photogrammetry_dir = output_dir
         output_dir.mkdir(parents=True, exist_ok=True)
         logger.info(f"Photogrammetry output dir: {output_dir}")
 
         if check_results is None:
             check_results = output_dir / "plots"
 
+        # ── rtk_base / lens "auto" -> resolved for this flight (per-flight copy of the config) ──
+        config, auto_report = self._resolve_auto(config, flight, camera, sync_offsets, csv_file, use_sync)
+
         # ── Parse targets from CSV ─────────────────────────────────────────
-        params = GenParamFile.GeoPlot(
-                csv_file=str(csv_file),
-                reference_point=config.reference_point,
-                flight=flight,
-                dji_base_logged=getattr(config, "dji_base_logged", None),
-            )
+        params = self._geo_params(config, flight, csv_file)
         if target_indices is not None:
             params["geodetic_targets"] = [
                 params["geodetic_targets"][i]
@@ -958,29 +1037,7 @@ class PhotogrammetryAnalysis:
         gps_offset = params["gps_offset"]
 
         # ── Build IPA_flight modules ───────────────────────────────────────
-        dh_wrapper = self._build_dh_wrapper(flight, camera)
-
-        target_finder = TargetFinder(
-            dh_wrapper,
-            params["geodetic_targets"],
-            params["geodetic_tel_positions"],
-            params["image_tel_positions"],
-            config.camera_matrix,
-            config.distortion_coeffs,
-            params["reference_point"],
-            params["video_code"],
-        )
-        # GPS/INS pose prior of finder.method = "constellation": RTK base correction and the
-        # IMX5 clock offset (inclinometer -> Litchi -> payload GPS, as the camera shift above)
-        target_finder.gps_offset = gps_offset
-        # per-target colour (CSV "Color" column; None = finder.constellation.target_color)
-        target_finder.target_colors = params.get("target_colors")
-        if use_sync:
-            offs = self.flight.sync_offsets or {}
-            target_finder.inclinometer_time_offset = (
-                float(offs.get("inclinometer", {}).get("time_offset", 0.0))
-                + float(sync_offsets.get("litchi", 0.0))
-            )
+        target_finder = self._build_target_finder(config, flight, camera, sync_offsets, params, use_sync)
 
         attitude_reconstruction = AttitudeReconstruction(
             config.camera_matrix,
@@ -1267,6 +1324,10 @@ class PhotogrammetryAnalysis:
                 "use_bock": bool(use_bock),
                 "bock_version": bock_version.version_name if beam_bock is not None else None,
                 "bock_photo_version": bock_version.metadata.get("photo_version") if beam_bock is not None else None,
+                "rtk_base": config.rtk_base,          # base actually used ("auto" resolved)
+                "rtk_base_detection": auto_report.get("rtk_base"),   # None unless rtk_base: auto
+                "lens": config.lens,                  # lens actually used ("auto" resolved)
+                "lens_detection": auto_report.get("lens"),           # None unless lens: auto
                 "config": config.settings(),          # settings as used (incl. changes made after loading)
                 "config_yaml": config.raw_text,       # the YAML file as it was at run time
             },
@@ -1279,6 +1340,88 @@ class PhotogrammetryAnalysis:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def resolve_auto_settings(self, config, csv_file, use_sync=True):
+        """(config, report): `rtk_base: auto` and `lens: auto` resolved for this flight, as run_analysis does
+        -- the RTK base from the drone log files + launchpad offset, the lens from a constellation match on a
+        few frames with each calibration block. The returned config is a copy (the given one is unchanged);
+        report = {"rtk_base": ..., "lens": ...} (None for a setting that was not "auto")."""
+        flight, camera, sync_offsets = self._synced_inputs(use_sync)
+        return self._resolve_auto(config, flight, camera, sync_offsets, csv_file, use_sync)
+
+    def _resolve_auto(self, config, flight, camera, sync_offsets, csv_file, use_sync):
+        import copy
+
+        # a config already resolved by resolve_auto_settings carries its report
+        report = dict(getattr(config, "auto_report", None) or {"rtk_base": None, "lens": None})
+        rtk_base, rep = self._resolve_rtk_base(config, flight, csv_file)
+        if rep is not None:
+            report["rtk_base"] = rep
+        if rep is not None:
+            config = copy.deepcopy(config)
+            config.rtk_base = rtk_base
+        if getattr(config, "lens_auto", False):
+            finder = self._build_target_finder(config, flight, camera, sync_offsets,
+                                               self._geo_params(config, flight, csv_file), use_sync)
+            lens, report["lens"] = finder.probe_lens(
+                config.lens_candidates(),
+                scan_distance_threshold=config.finder.get("scan_distance_threshold", 10),
+                scan_margin=config.finder.get("scan_margin", 10),
+                **(config.finder.get("constellation") or {}),
+            )
+            config = config.with_lens(lens)
+        if config is not None and any(report.values()):
+            config.auto_report = report
+        return config, report
+
+    @staticmethod
+    def _geo_params(config, flight, csv_file) -> dict:
+        from IPA_flight.IPA_flight.genParamFile import GenParamFile
+
+        return GenParamFile.GeoPlot(
+            csv_file=str(csv_file),
+            reference_point=config.reference_point,
+            flight=flight,
+            dji_base_logged=getattr(config, "dji_base_logged", None),
+            rtk_base=config.rtk_base,
+        )
+
+    def _build_target_finder(self, config, flight, camera, sync_offsets, params, use_sync):
+        from IPA_flight.IPA_flight.finder import TargetFinder
+
+        target_finder = TargetFinder(
+            self._build_dh_wrapper(flight, camera),
+            params["geodetic_targets"],
+            params["geodetic_tel_positions"],
+            params["image_tel_positions"],
+            config.camera_matrix,
+            config.distortion_coeffs,
+            params["reference_point"],
+            params["video_code"],
+        )
+        # GPS/INS pose prior of finder.method = "constellation": RTK base correction and the
+        # IMX5 clock offset (inclinometer -> Litchi -> payload GPS, as the camera shift above)
+        target_finder.gps_offset = params["gps_offset"]
+        # per-target colour (CSV "Color" column; None = finder.constellation.target_color)
+        target_finder.target_colors = params.get("target_colors")
+        if use_sync:
+            offs = self.flight.sync_offsets or {}
+            target_finder.inclinometer_time_offset = (
+                float(offs.get("inclinometer", {}).get("time_offset", 0.0))
+                + float(sync_offsets.get("litchi", 0.0))
+            )
+        return target_finder
+
+    @staticmethod
+    def _resolve_rtk_base(config, flight, csv_file):
+        """(rtk_base for GenParamFile, detection report | None). config rtk_base "auto" -> detected
+        from the flight's drone log files + launchpad offset (IPA_flight.utils.detect_rtk_base)."""
+        rtk_base = getattr(config, "rtk_base", None)
+        if not (isinstance(rtk_base, str) and rtk_base.strip().lower() == "auto"):
+            return rtk_base, None
+        from IPA_flight.IPA_flight.utils import detect_rtk_base
+
+        return detect_rtk_base(flight, csv_file, config.reference_point)
 
     @staticmethod
     def _ensure_polars(d) -> pl.DataFrame:
@@ -1425,6 +1568,25 @@ class PhotogrammetryAnalysis:
                 current_dict,
                 outpath=str(plot_dir / f"drone_gps_{step_name}.jpg"),
             )
+
+        if all(c in cols for c in ["time", "yaw[deg]", "pitch[deg]", "roll[deg]"]):
+            # p5: GPS-corrected PnP attitude of the drone, yaw/pitch/roll in NED vs time
+            import matplotlib.pyplot as plt
+
+            df = (current_dict.to_pandas() if hasattr(current_dict, "to_pandas") else current_dict).sort_values("time")
+            t0 = df["time"].iloc[0]
+            t = df["time"] - t0
+            fig, axes = plt.subplots(3, 1, figsize=(12, 8), sharex=True, constrained_layout=True)
+            for ax, name in zip(axes, ["yaw", "pitch", "roll"]):
+                ax.plot(t, df[f"{name}[deg]"], ".", ms=2, lw=0)
+                ax.set_ylabel(f"{name} [deg]")
+                ax.grid(alpha=0.3)
+            axes[-1].set_xlabel(
+                f"time - {datetime.datetime.fromtimestamp(t0, datetime.timezone.utc):%Y-%m-%d %H:%M:%S} UTC [s]"
+            )
+            fig.suptitle(f"drone attitude (NED), {step_name}")
+            fig.savefig(plot_dir / f"attitude_ned_{step_name}.jpg", dpi=120)
+            plt.close(fig)
 
         if all(c in cols for c in ["tel_name", "time", "az", "el", "yaw", "pitch", "roll"]):
             plot_telescope_pointing(

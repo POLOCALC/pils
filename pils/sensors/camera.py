@@ -2,8 +2,8 @@ import logging
 import os
 import glob
 from pathlib import Path
-from queue import Queue, Full
-from threading import Thread
+from queue import Queue, Full, Empty
+from threading import Event, Thread
 from types import SimpleNamespace
 import multiprocessing as mp
 from datetime import datetime, timezone
@@ -69,12 +69,16 @@ class Camera:
         self,
         path: str | Path,
         use_photogrammetry: bool = False,
-        buffer_size: int = 128,
+        buffer_size: int = 16,  # read-ahead frames: 16 4K frames ~ 400 MB (128 was ~3.2 GB)
         camera_model: str | None = None,
+        images_dir: str | Path | None = None,
     ) -> None:
         self.path = Path(path)
         self.use_photogrammetry = use_photogrammetry
         self.camera_model = normalize_camera_model(camera_model)
+        # Alvium png folder; None = <flight>/proc/images (default layout)
+        self.images_dir = (Path(images_dir) if images_dir is not None
+                           else self.path.parent.parent / "proc" / "images")
 
         self.capture = None
         self.fps: float | None = None
@@ -88,7 +92,10 @@ class Camera:
         self._buffer_size = buffer_size
         self.frame_queue: Queue = Queue(maxsize=buffer_size)
         self.reader_thread: Thread | None = None
-        self.stopped: bool = False
+        # Shared with shallow copies (PhotogrammetryAnalysis._synced_inputs uses copy.copy):
+        # release() on any copy stops and joins the reader threads started by all of them.
+        self._stop_event = Event()
+        self._reader_threads: list[Thread] = []
 
         self.data: tuple[pl.DataFrame, str | None] | None = None
         self.logpath: Path | None = None
@@ -141,9 +148,9 @@ class Camera:
             if video_files and self.camera_model != "alvium":
                 camera_data, camera_model = self._load_sony_camera_data(video_files)
             else:
-                # Alvium: log in self.path, images in ../../proc/images/
-                log_files  = list(self.path.glob("*.[Ll][Oo][Gg]"))
-                images_dir = self.path.parent.parent / "proc" / "images"
+                # Alvium: log in self.path, images in self.images_dir (default ../../proc/images/)
+                log_files  = self._log_files(self.path)
+                images_dir = self.images_dir
                 image_files = self._image_files(images_dir)
 
                 if log_files and image_files:
@@ -172,9 +179,21 @@ class Camera:
         return [p for p in images_dir.iterdir()
                 if p.suffix.lower() in IMAGE_EXTENSIONS and not p.name.startswith(".")]
 
+    @staticmethod
+    def _log_files(directory: Path) -> list[Path]:
+        """``*.log`` files in ``directory``, skipping hidden ones.
+
+        On non-HFS volumes (exFAT/FAT external drives) macOS writes AppleDouble
+        companions like ``._frame_timestamps.log``; picking one of those instead
+        of the real log silently yields 0 frames.
+        """
+        return sorted(p for p in directory.glob("*.[Ll][Oo][Gg]") if not p.name.startswith("."))
+
     def _alvium_raw_files(self) -> list[Path]:
-        """Alvium frames as recorded: ``frame_*.raw`` next to the acquisition log."""
-        return [p for p in self.path.glob("frame_*.raw") if not p.name.startswith(".")]
+        """Alvium frames as recorded: ``frame_*.raw`` next to the acquisition log (old layout) or
+        ``RAW/*_photo_*.raw`` (new layout, from 2026-11)."""
+        paths = list(self.path.glob("frame_*.raw")) + list((self.path / "RAW").glob("*_photo_*.raw"))
+        return [p for p in paths if not p.name.startswith(".")]
 
 
 
@@ -235,7 +254,7 @@ class Camera:
     #     return camera_data, "sony"
 
     def _load_sony_camera_data(self, video_files: list[Path]) -> tuple[pl.DataFrame, str]:
-        log_file = list(self.path.parent.glob("*.[Ll][Oo][Gg]"))
+        log_file = self._log_files(self.path.parent)
         if not log_file:
             raise FileNotFoundError(
                 f"No log file found for Sony camera in {self.path.parent}"
@@ -295,14 +314,13 @@ class Camera:
     #     return camera_data, "alvium"
 
     def _load_alvium_camera_data(self) -> tuple[pl.DataFrame, str]:
-        log_file = list(self.path.glob("*.[Ll][Oo][Gg]"))
+        log_file = self._log_files(self.path)
         if not log_file:
             raise FileNotFoundError(f"No log file found for Alvium camera in {self.path}")
 
         self.logpath = log_file[0]
 
-        flight_root = self.path.parent.parent
-        images_dir  = flight_root / "proc" / "images"
+        images_dir = self.images_dir
 
         if not images_dir.exists():
             raise FileNotFoundError(
@@ -365,7 +383,7 @@ class Camera:
         pattern = re.compile(r"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+) - INFO\]")
         
         try:
-            with open(self.logpath, "r") as f:
+            with open(self.logpath, "r", encoding="utf-8", errors="replace") as f:
                 for line in f:
                     if "Started image acquisition." in line:
                         match = pattern.search(line)
@@ -386,7 +404,8 @@ class Camera:
         if logpath is None or not Path(logpath).is_file():
             return None
         try:
-            df = pd.read_csv(str(logpath), sep=None, engine="python")
+            df = pd.read_csv(str(logpath), sep=None, engine="python",
+                             encoding_errors="replace")
             first_col = df.columns[0]
             try:
                 df[first_col] = pd.to_datetime(
@@ -735,6 +754,7 @@ class Camera:
                 return None  # released -- don't restart or block forever
             if self.reader_thread is None:
                 self.reader_thread = Thread(target=self._reader_loop, daemon=True)
+                self._reader_threads.append(self.reader_thread)
                 self.reader_thread.start()
             return self.frame_queue.get()
 
@@ -805,10 +825,30 @@ class Camera:
     # Cleanup
     # ------------------------------------------------------------------
 
+    @property
+    def stopped(self) -> bool:
+        return self._stop_event.is_set()
+
+    @stopped.setter
+    def stopped(self, value: bool) -> None:
+        if value:
+            self._stop_event.set()
+        else:
+            self._stop_event.clear()
+
     def release(self) -> None:
-        self.stopped = True
-        if self.reader_thread is not None and self.reader_thread.is_alive():
-            self.reader_thread.join(timeout=5)
+        """Stop the reader thread(s) (also those of shallow copies), free the
+        buffered frames and close the video."""
+        self._stop_event.set()
+        for thread in self._reader_threads:
+            if thread.is_alive():
+                thread.join(timeout=5)
+        self._reader_threads.clear()
+        while True:  # drop the decoded frames still in the read-ahead queue
+            try:
+                self.frame_queue.get_nowait()
+            except Empty:
+                break
         if self.capture is not None:
             self.capture.release()
 

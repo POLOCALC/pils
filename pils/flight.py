@@ -334,10 +334,16 @@ class Flight:
                 if fname.endswith("litchi.csv") and "dji" in self.__drone_model.lower():
                     litchi_data_path = file
 
-            telemetry_path = (
-                Path(self.flight_info["aux_data_folder_path"]) / "uav_telemetry.bin"
-                if self.flight_info.get("aux_data_folder_path")
-                else None
+            # PSDK telemetry: aux/uav_telemetry.bin, or <timestamp>_uav_telemetry.bin in the drone folder
+            telemetry_candidates = sorted(
+                f for f in available_files if f.lower().endswith("uav_telemetry.bin")
+            )
+            if self.flight_info.get("aux_data_folder_path"):
+                telemetry_candidates.append(
+                    str(Path(self.flight_info["aux_data_folder_path"]) / "uav_telemetry.bin")
+                )
+            telemetry_path = next(
+                (Path(f) for f in telemetry_candidates if Path(f).is_file()), None
             )
             if drone_data_path is None and telemetry_path and is_psdk_telemetry(telemetry_path):
                 # No readable DJI log (e.g. Matrice 400, whose .DAT is encrypted): use the
@@ -418,6 +424,7 @@ class Flight:
     def add_camera_data(
         self, use_photogrammetry: bool = False, get_sony_angles: bool = True,
         camera_model: str | None = None,
+        images_dir: str | Path | None = None,
     ) -> None:
         """
         Load camera data from the payload.
@@ -448,6 +455,8 @@ class Flight:
             converted to png: ``pils.analyze.photogrammetry.load_flight_camera`` converts and
             loads). None: Sony if there is an ``.mp4``, else Alvium.
             Usually ``PhotogrammetryConfig(...).camera_model`` (config key ``camera``).
+        images_dir : str or Path, optional
+            Folder with the converted Alvium png. None (default): ``<flight>/proc/images``.
 
         Raises
         ------
@@ -480,7 +489,8 @@ class Flight:
             path = Path(self.flight_info["aux_data_folder_path"]) / "camera"
 
         if path.exists():
-            camera = Camera(path, use_photogrammetry=use_photogrammetry, camera_model=camera_model)
+            camera = Camera(path, use_photogrammetry=use_photogrammetry,
+                            camera_model=camera_model, images_dir=images_dir)
             camera.load_data()
 
             # DataFrame — unchanged, used by sync() and other consumers

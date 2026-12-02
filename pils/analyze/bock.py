@@ -323,7 +323,8 @@ class BOCKAnalysis:
     def list_versions(self) -> list[str]:
         if not self.bock_dir.exists():
             return []
-        return sorted(p.name for p in self.bock_dir.glob("rev_*") if (p / "metadata.json").exists())
+        return sorted(p.name for p in self.bock_dir.glob("rev_*")
+                      if not p.name.startswith(".") and (p / "metadata.json").exists())
 
     def load_version(self, version_name: str) -> BOCKVersion:
         path = self.bock_dir / version_name
@@ -331,6 +332,8 @@ class BOCKAnalysis:
             raise KeyError(f"Version '{version_name}' not found in {self.bock_dir}")
         tables = {}
         for f in sorted(path.iterdir()):
+            if f.name.startswith("."):  # macOS "._*" AppleDouble files on external drives
+                continue
             if f.suffix == ".parquet":
                 tables[f.stem] = pd.read_parquet(f)
             elif f.suffix == ".csv":

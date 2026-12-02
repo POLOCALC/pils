@@ -75,7 +75,12 @@ class IMUSensor:
             has_header=False,
             new_columns=SENSOR_COLUMNS[self.type],
             separator=" ",
+            null_values=["-"],   # a line cut short when the payload stopped, e.g. "<timestamp> -"
         )
+        n = self.data.height
+        self.data = self.data.drop_nulls()   # incomplete lines (usually only the last one)
+        if self.data.height < n:
+            logger.warning(f"IMU {self.type}: dropped {n - self.data.height} incomplete line(s) in {self.path}")
         self.data = self.data.with_columns(
             pl.from_epoch(pl.col("timestamp"), time_unit="us").alias("datetime")
         )
@@ -154,7 +159,7 @@ class IMU:
         """First non-empty IMX5 raw IMU CSV in ``dirpath``, or None."""
         for pattern in IMX5_IMU_PATTERNS:
             for path in sorted(dirpath.glob(pattern)):
-                if path.stat().st_size > 0:
+                if not path.name.startswith(".") and path.stat().st_size > 0:   # skip macOS ._ files
                     return path
         return None
 
@@ -162,7 +167,7 @@ class IMU:
         """``<name>.bin`` if present, else the first ``*_<suffix>.bin``."""
         path = self.dirpath / f"{name}.bin"
         if not path.exists():
-            matches = sorted(self.dirpath.glob(f"*_{suffix}.bin"))
+            matches = sorted(p for p in self.dirpath.glob(f"*_{suffix}.bin") if not p.name.startswith("."))
             if matches:
                 path = matches[0]
         return path

@@ -31,15 +31,20 @@ def read_log_time(
         The date (YYYY-MM-DD) extracted from the log file, or None if not found.
     """
     logfile = Path(logfile)  # Convert to Path if string
-    with open(logfile) as f:
+    with open(logfile, encoding="utf-8", errors="replace") as f:
         lines = f.readlines()
 
     line_tstart = [line for line in lines if keyphrase in line]
     if len(line_tstart) != 0:
-        tstart = datetime.datetime.strptime(
-            line_tstart[0].split("[")[0].replace(" ", ""), "%Y/%m/%d%H:%M:%S.%f"
-        )
-        return tstart, tstart.date()
+        stamp = line_tstart[0].split("[")[0].replace(" ", "")
+        # old logs: "2025/06/12 10:00:00.000 [INFO]", new ones: "2026-11-28 18:06:34.394 [INFO]"
+        for fmt in ("%Y/%m/%d%H:%M:%S.%f", "%Y-%m-%d%H:%M:%S.%f"):
+            try:
+                tstart = datetime.datetime.strptime(stamp, fmt)
+                return tstart, tstart.date()
+            except ValueError:
+                continue
+        raise ValueError(f"unrecognised timestamp {stamp!r} in {logfile} (line with {keyphrase!r})")
     return None, None
 
 
@@ -119,7 +124,7 @@ def read_alvium_log_time(logfile: str | Path) -> pl.DataFrame:
         'frame_num' (Int64). Empty if the log has no frame lines in either format.
     """
     rows_new, rows_old = [], []
-    with open(Path(logfile)) as f:
+    with open(Path(logfile), encoding="utf-8", errors="replace") as f:
         for line in f:
             match = ALVIUM_NEW_FRAME.search(line)
             if match:
