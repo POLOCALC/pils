@@ -115,6 +115,23 @@ def test_lager_in_the_drone_folder_or_a_subfolder_is_found(tmp_path):
     assert flight.raw_data.drone_data.telemetry is not None
 
 
+def test_renamed_logs_in_the_drone_folder_with_the_yaml_in_aux(tmp_path):
+    """The organised layout: aux/<prefix>_config.yml, drone/<prefix>_uav_telemetry.bin,
+    and an empty drone/<prefix>_lager.yml; no .DAT."""
+    flight = flight_of(tmp_path)
+    lager_folder(tmp_path / "drone")
+    drone = tmp_path / "drone"
+    for name in ("uav_telemetry.bin", "gimbal_telemetry.bin"):
+        (drone / name).rename(drone / f"20261129_125128_{name}")
+    (drone / "run.yaml").rename(tmp_path / "aux" / "20261129_125128_config.yml")
+    (drone / "20261129_125128_lager.yml").write_text("")
+    flight.add_drone_data()
+    d = flight.raw_data.drone_data
+    assert d.telemetry is not None and d.telemetry.height == 5
+    assert set(d.gimbal) == {"mount_orientation", "raw_imu"}
+    assert d.info["missing"] == []
+
+
 def test_a_matrice_600_flight_keeps_its_dat_litchi_and_the_telemetry(
     tmp_path, monkeypatch
 ):

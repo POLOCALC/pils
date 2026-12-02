@@ -1,9 +1,16 @@
 # PILS Examples
 
-This folder contains example scripts and notebooks demonstrating PILS functionality.
+- **`flight_data.ipynb`** — everything recorded for one flight and the results stored with it:
+  drone (DJI `.DAT` + Litchi, or Matrice 400 `uav_telemetry.bin`), camera, payload GPS / IMU /
+  IMX5 inclinometer, `flight.sync()`, and the stored photogrammetry (`PhotogrammetryAnalysis`)
+  and EKF (`EKFAnalysis`) versions. Nothing is re-processed.
+
+Running the photogrammetry pipeline itself is in IPA_flight (`IPA_flight/examples/`):
+`photogrammetry_supervised.ipynb` for one flight step by step, `photogrammetry.py` for many flights.
 
 ## Files
 
+- **`time_sync_explained.ipynb`** - The time synchronization step by step, with one plot per step
 - **`loader.ipynb`** - Loading flight data with PathLoader and StoutLoader
 - **`gps_comparison_notebook.ipynb`** - GPS data comparison and validation
 - **`ppk_stout_analysis.ipynb`** - PPK analysis of flights found through STOUT

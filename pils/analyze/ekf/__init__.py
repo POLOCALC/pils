@@ -3,6 +3,7 @@
 import io
 import struct
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,9 +19,11 @@ from pils.utils.logging_config import get_logger
 logger = get_logger(__name__)
 
 # The compiled Rust EKF binary and its default config (package data; built
-# from the sst-rust-ekf submodule next to them)
+# from the sst-rust-ekf submodule next to them). rust-ekf is the Linux x86-64
+# build; on macOS a local build (cargo build --release in sst-rust-ekf) copied
+# to rust-ekf_macos is used instead.
 _EKF_BIN_DIR = Path(__file__).parent / "bin"
-_EKF_BINARY_PATH = _EKF_BIN_DIR / "rust-ekf"
+_EKF_BINARY_PATH = _EKF_BIN_DIR / ("rust-ekf_macos" if sys.platform == "darwin" else "rust-ekf")
 _EKF_DEFAULT_CONFIG = _EKF_BIN_DIR / "config.yaml"
 
 # Arrow IPC schemas for IMU and photogrammetry data

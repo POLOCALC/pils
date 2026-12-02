@@ -277,6 +277,18 @@ class FlightSyncMixin:
                     )
                 # Positions only where the receiver has a solution
                 drone_df = _valid_positions(drone_df, lat_col, lon_col)
+            if telemetry_is_drone:
+                # Telemetry carries each position forward until the receiver's
+                # next epoch (the M400's RTK at 5 Hz in rows ~1 ms apart): keep
+                # the row where a position first appears, as
+                # telemetry_positions does. Otherwise the outlier filter drops
+                # those rows (a whole epoch's step in ~1 ms looks like a jump)
+                # and the held values make the track, and the offset, late by
+                # up to one epoch
+                lat, lon = pl.col(lat_col), pl.col(lon_col)
+                drone_df = drone_df.sort("timestamp").filter(
+                    ((lat != lat.shift()) | (lon != lon.shift())).fill_null(True)
+                )
             position_columns = {"lat": lat_col, "lon": lon_col, "alt": alt_col}
             if gps_data is not None:
                 coverage = _time_coverage(gps_data["timestamp"], drone_df["timestamp"])

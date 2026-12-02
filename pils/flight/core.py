@@ -515,18 +515,38 @@ class Flight(FlightSyncMixin):
         else:
             logger.info("Sensor datasets are not available")
 
-    def add_camera_data(self, use_photogrammetry: bool = False) -> None:
+    def add_camera_data(
+        self,
+        use_photogrammetry: bool = False,
+        camera_model: str | None = None,
+        images_dir: str | Path | None = None,
+    ) -> None:
         """
         Load camera data from the payload.
 
         Supports both video cameras (Sony RX0 MarkII with telemetry, Alvium industrial)
-        and photogrammetry-processed data.
+        and photogrammetry-processed data. Stores two attributes on
+        ``flight.raw_data.payload_data``:
+
+        - ``camera``: the table (timestamps, and the Sony's attitude), in the
+          schema, used by ``sync()``;
+        - ``camera_obj``: the :class:`~pils.sensors.camera.Camera` itself
+          (frames, ``run_photogrammetry``), used by
+          :class:`~pils.analyze.photogrammetry.PhotogrammetryAnalysis`.
 
         Parameters
         ----------
         use_photogrammetry : bool, default=False
             If True, loads pre-processed photogrammetry results from proc_data folder.
             If False, loads camera data from aux_data/camera folder (video or logs).
+        camera_model : {"sony", "alvium", None}, default=None
+            Camera to load when the flight recorded both: ``"sony"`` = the
+            ``.mp4`` in aux/camera, ``"alvium"`` = the image sequence in
+            proc/images (the aux/camera/frame_*.raw converted to png, see
+            ``pils.analyze.photogrammetry.load_flight_camera``). None: Sony
+            if there is an ``.mp4``, else Alvium.
+        images_dir : str or Path, optional
+            Folder with the converted Alvium png. None: ``<flight>/proc/images``.
 
         Raises
         ------
@@ -537,6 +557,9 @@ class Flight(FlightSyncMixin):
         --------
         >>> # Load Sony RX0 MarkII video data
         >>> flight.add_camera_data()
+        >>> # The Alvium of a flight that recorded both
+        >>> flight.add_camera_data(camera_model="alvium")
+        >>> camera_obj = flight.raw_data.payload_data.camera_obj
         >>> # Load pre-processed photogrammetry results
         >>> flight.add_camera_data(use_photogrammetry=True)
         """
@@ -547,16 +570,22 @@ class Flight(FlightSyncMixin):
             path = Path(self.flight_info["aux_data_folder_path"]) / "camera"
 
         if path.exists():
-            camera = Camera(path, use_photogrammetry=use_photogrammetry)
+            camera = Camera(
+                path,
+                use_photogrammetry=use_photogrammetry,
+                camera_model=camera_model,
+                images_dir=images_dir,
+            )
 
             camera.load_data()
 
             self.raw_data.payload_data.camera = _standardize(camera.data[0], "camera")
+            self.raw_data.payload_data.camera_obj = camera
 
             self._camera_model = camera.data[1]
 
         else:
-            logger.info("Camera Path does not exist")
+            logger.info("Camera path does not exist: %s", path)
 
     # -- storage (pils.store) ------------------------------------------------
 

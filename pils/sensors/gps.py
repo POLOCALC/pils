@@ -1,7 +1,8 @@
 """Payload GPS: the u-blox receiver recorded as UBX.
 
 The receiver is a ZED-F9P (ZED-F9R in 2023), recorded in ``*_GPS.bin`` or
-``*_GPS.ubx`` in ``aux/sensors/``. The NAV messages are merged on one time
+``*_GPS.ubx`` in ``aux/sensors/`` (``ZED-F9P_YYYYMMDD_hhmmss.bin`` in
+newer acquisitions). The NAV messages are merged on one time
 grid; positions are in degrees and metres (``lat_deg``, ``lon_deg``,
 ``h_ell_m``, ``h_msl_m``) and ``timestamp`` in UNIX seconds.
 
@@ -10,7 +11,7 @@ Notes
 - The messages are read one by one (:func:`read_ubx`); corrupted bytes
   (some April 2025 files) are skipped with a warning.
 - The GPS week comes from the receiver (NAV-TIMEGPS week, or the UTC date
-  of NAV-PVT, when valid); without them, from the log's ``Sensor ZED-F9...
+  of NAV-PVT, when valid, or the RXM-RAWX week); without them, from the log's ``Sensor ZED-F9...
   started`` line or the file name (``YYYYMMDD_hhmmss_GPS.bin``). The time
   of week rolling over on Sunday is handled.
 - A folder without a GPS file raises ``FileNotFoundError``; a file with one
@@ -20,6 +21,7 @@ Notes
 - The raw file is also the PPK rover (``pils.analyze.ppk``).
 """
 
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -148,12 +150,17 @@ class GPS:
             else [
                 f
                 for f in sorted(path.glob("*"))
-                if f.name.lower().endswith(GPS_SUFFIXES)
+                if not f.name.startswith(".")  # macOS ._ files
+                and (
+                    f.name.lower().endswith(GPS_SUFFIXES)
+                    # newer acquisitions: ZED-F9P_<YYYYMMDD>_<hhmmss>.bin
+                    or (f.name.startswith("ZED-F9") and f.suffix.lower() == ".bin")
+                )
             ]
         )
         if not files:
             raise FileNotFoundError(
-                f"No payload GPS file (*_GPS.bin, *_GPS.ubx) in {path}"
+                f"No payload GPS file (*_GPS.bin, *_GPS.ubx, ZED-F9P_*.bin) in {path}"
             )
         self.data_path = files[-1]
         self.logpath: Path | None = logpath
@@ -161,7 +168,7 @@ class GPS:
             try:
                 self.logpath = get_logpath_from_datapath(self.data_path)
             except FileNotFoundError:
-                pass  # the date then comes from the file name
+                pass  # the date then comes from the receiver or the file name
 
         self.tstart: datetime | None = None
         self.data: pl.DataFrame | None = None
@@ -193,8 +200,12 @@ class GPS:
         """
         # Dictionary to collect records from different NAV message types
         nav_records = {}
+        rawx_week = None  # GPS week number, from RXM-RAWX when the receiver logs it
 
         for parsed_data in read_ubx(self.data_path):  # corrupted bytes skipped
+            if rawx_week is None and parsed_data.identity == "RXM-RAWX":
+                rawx_week = getattr(parsed_data, "week", None) or None
+
             # Only process NAV messages
             if not parsed_data.identity.startswith("NAV-"):
                 continue
@@ -257,25 +268,26 @@ class GPS:
         # (YYYYMMDD_hhmmss_GPS.bin), which can be a week off near Sunday
         # 00:00 GPS time or with local-time names
         gps_week = _receiver_gps_week(nav_dataframes)
+        if gps_week is None and rawx_week is not None:
+            gps_week = int(rawx_week)  # RXM-RAWX (raw measurements) week
         time_start, date = None, None
         if self.logpath is not None:
             time_start, date = read_log_time(
                 keyphrase="Sensor ZED-F9", logfile=self.logpath
             )
         if date is None:
-            try:
-                time_start = datetime.strptime(
-                    self.data_path.name[:15], "%Y%m%d_%H%M%S"
-                )
+            # YYYYMMDD_hhmmss_GPS.bin or ZED-F9P_YYYYMMDD_hhmmss.bin
+            stamp = re.search(r"\d{8}_\d{6}", self.data_path.name)
+            if stamp:
+                time_start = datetime.strptime(stamp.group(0), "%Y%m%d_%H%M%S")
                 date = time_start.date()
-            except ValueError:
-                if gps_week is None:
-                    logger.warning(
-                        f"No date for {self.data_path}: no log, no date in the "
-                        "name, none from the receiver"
-                    )
-                    self.data = pl.DataFrame()
-                    return
+            elif gps_week is None:
+                logger.warning(
+                    f"No date for {self.data_path}: no log, no date in the "
+                    "name, none from the receiver"
+                )
+                self.data = pl.DataFrame()
+                return
         if gps_week is None:
             assert date is not None
             gps_week = (date - GPS_EPOCH.date()).days // 7
@@ -309,18 +321,19 @@ class GPS:
                 # Create Unix timestamp in ms
                 # unix_time_ms = gps_week_ms + iTOW + gps_epoch_offset - leap_seconds
                 df = df.with_columns(
-                    [
-                        (
-                            pl.col("iTOW")
-                            + pl.lit(week_ms + gps_to_unix_offset_ms - leap_seconds_ms)
-                        ).alias("unix_time_ms"),
-                        # Relative datetime: time_start + (iTOW - iTOW[0])
+                    (
+                        pl.col("iTOW")
+                        + pl.lit(week_ms + gps_to_unix_offset_ms - leap_seconds_ms)
+                    ).alias("unix_time_ms")
+                )
+                if time_start is not None:
+                    # Relative datetime: time_start + (iTOW - iTOW[0])
+                    df = df.with_columns(
                         (
                             pl.lit(start)
                             + pl.duration(milliseconds=pl.col("iTOW") - first_itow)
-                        ).alias("datetime_relative"),
-                    ]
-                )
+                        ).alias("datetime_relative")
+                    )
                 nav_dataframes[msg_type] = df
 
         # Combine dataframes based on a common time grid with interpolation

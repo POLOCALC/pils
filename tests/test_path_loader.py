@@ -287,16 +287,28 @@ class TestBuildFlightDictFromFilesystem:
 class TestLoadAllCampaignFlights:
     """Test load_all_campaign_flights method."""
 
-    def test_load_all_campaign_flights_raises_if_campaign_provided(
+    def test_load_all_campaign_flights_returns_the_campaign_flights(
         self, mock_campaign_structure
     ):
-        """Test that providing campaign_name raises ValueError."""
+        """Every flight of the campaign, as a list."""
         base, _ = mock_campaign_structure
         loader = PathLoader(base)
 
-        # Current implementation raises if campaign_name is provided
+        flights = loader.load_all_campaign_flights(campaign_name="202511")
+
+        assert isinstance(flights, list)
+        assert {f["flight_name"] for f in flights} == {
+            "flight_20251208_1506",
+            "flight_20251208_1510",
+        }
+        assert loader.load_all_campaign_flights(campaign_name="209901") == []
+
+    def test_load_all_campaign_flights_requires_a_campaign(
+        self, mock_campaign_structure
+    ):
+        base, _ = mock_campaign_structure
         with pytest.raises(ValueError):
-            loader.load_all_campaign_flights(campaign_name="202511")
+            PathLoader(base).load_all_campaign_flights()
 
 
 def test_load_all_flights_includes_field_tests(tmp_path):

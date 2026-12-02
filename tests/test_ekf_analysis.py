@@ -4,6 +4,7 @@ Tests for EKF Analysis Module.
 Testing EKFVersion dataclass and related functionality.
 """
 
+import sys
 from dataclasses import fields
 from pathlib import Path
 
@@ -640,8 +641,10 @@ class TestRustBinaryValidation:
         """Test that binary path resolves relative to ekf module."""
         from pils.analyze.ekf import _EKF_BINARY_PATH
 
-        # Should point to ekf/bin/rust-ekf relative to the module
-        assert _EKF_BINARY_PATH.name == "rust-ekf"
+        # Should point to ekf/bin/rust-ekf relative to the module (rust-ekf_macos:
+        # a local build, on macOS)
+        expected = "rust-ekf_macos" if sys.platform == "darwin" else "rust-ekf"
+        assert _EKF_BINARY_PATH.name == expected
         assert "ekf" in str(_EKF_BINARY_PATH)
         assert "bin" in str(_EKF_BINARY_PATH)
 

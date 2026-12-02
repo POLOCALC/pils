@@ -27,12 +27,45 @@ SENSOR_FILES = {
 # Shorter than this, a sensor is reported as stopped early
 SHORT_RECORDING_S = 60.0
 
+# IMX5 raw IMU CSV (``*_INC_imu.csv`` / ``IMX5-Sensors_*_imu.csv``): in the
+# acquisitions that have it the ``.bin`` accelerometer and gyroscope are
+# empty, and these are read instead. Column -> (SENSOR_COLUMNS name, scale):
+# accelerations m/s^2 -> g, angular rates stay rad/s. IMX5 body frame.
+STANDARD_GRAVITY = 9.80665
+IMX5_COLUMNS = {
+    "accelero": {
+        "acc_X_m_s2": ("acc_x", 1 / STANDARD_GRAVITY),
+        "acc_Y_m_s2": ("acc_y", 1 / STANDARD_GRAVITY),
+        "acc_Z_m_s2": ("acc_z", 1 / STANDARD_GRAVITY),
+    },
+    "gyro": {
+        "pqr_P_rad_s": ("gyro_x", 1.0),
+        "pqr_Q_rad_s": ("gyro_y", 1.0),
+        "pqr_R_rad_s": ("gyro_z", 1.0),
+    },
+}
+IMX5_IMU_PATTERNS = ("*_INC_imu.csv", "IMX5*_imu.csv")
+
+
+def _visible(paths) -> list[Path]:
+    """Sorted, without macOS ``._`` resource-fork files."""
+    return sorted(p for p in paths if not p.name.startswith("."))
+
 
 def _find_file(dirpath: Path, sensor_type: str) -> Path | None:
     for pattern in SENSOR_FILES[sensor_type]:
-        matches = sorted(Path(dirpath).glob(pattern))
+        matches = _visible(Path(dirpath).glob(pattern))
         if matches:
             return matches[0]
+    return None
+
+
+def _find_imx5(dirpath: Path) -> Path | None:
+    """First non-empty IMX5 raw IMU CSV in ``dirpath``, or None."""
+    for pattern in IMX5_IMU_PATTERNS:
+        for path in _visible(Path(dirpath).glob(pattern)):
+            if path.stat().st_size > 0:
+                return path
     return None
 
 
@@ -88,6 +121,9 @@ class IMUSensor:
         self.data = None
         if self.path is None or not self.path.exists():
             return
+        if self.path.suffix.lower() == ".csv":
+            self._load_imx5()
+            return
         raw = self.path.read_bytes()
         end = raw.find(b"\x00")
         if end >= 0:
@@ -134,6 +170,28 @@ class IMUSensor:
             )
         self.data = data
 
+    def _load_imx5(self) -> None:
+        """Accelerometer or gyroscope from the IMX5 raw IMU CSV.
+
+        Same columns as the ``.bin`` files (accelerations in g, angular rates
+        in rad/s); ``timestamp_ns`` gives ``timestamp`` and ``timestamp_us``.
+        """
+        columns = IMX5_COLUMNS[self.type]
+        assert self.path is not None
+        data = pl.read_csv(self.path).select(
+            (pl.col("timestamp_ns") / 1e9).alias("timestamp"),
+            (pl.col("timestamp_ns") // 1000).alias("timestamp_us"),
+            *(
+                (pl.col(src).cast(pl.Float64) * scale).alias(dst)
+                for src, (dst, scale) in columns.items()
+            ),
+            pl.from_epoch(pl.col("timestamp_ns"), time_unit="ns")
+            .dt.cast_time_unit("us")
+            .dt.replace_time_zone("UTC")
+            .alias("datetime"),
+        ).drop_nulls()
+        self.data = data if not data.is_empty() else None
+
 
 class IMU:
     """
@@ -161,12 +219,27 @@ class IMU:
         ----------
         dirpath : Path
             Directory containing sensor files: ``*_BAR.bin``, ``*_ACC.bin``,
-            ``*_GYR.bin`` and ``*_MAG.bin``.
+            ``*_GYR.bin`` and ``*_MAG.bin``. Newer acquisitions write them
+            into an ``Inertial_<timestamp>.bin/`` subfolder, used when the
+            directory has none of them. When an IMX5 raw IMU file
+            (``*_INC_imu.csv`` or ``IMX5-Sensors_*_imu.csv``) is in
+            ``dirpath``, the accelerometer and gyroscope are read from it
+            (in those acquisitions the ``.bin`` ones are empty).
         """
-        self.dirpath = Path(dirpath)
+        dirpath = Path(dirpath)
+        imx5_path = _find_imx5(dirpath)
+        if all(_find_file(dirpath, kind) is None for kind in SENSOR_FILES):
+            subdirs = [p for p in _visible(dirpath.glob("Inertial_*.bin")) if p.is_dir()]
+            if subdirs:
+                dirpath = subdirs[0]
+        self.dirpath = dirpath
+        if imx5_path is not None:
+            logger.info(f"IMU accelerometer/gyroscope from the IMX5: {imx5_path}")
         self.barometer = IMUSensor(_find_file(self.dirpath, "baro"), "baro")
-        self.accelerometer = IMUSensor(_find_file(self.dirpath, "accelero"), "accelero")
-        self.gyroscope = IMUSensor(_find_file(self.dirpath, "gyro"), "gyro")
+        self.accelerometer = IMUSensor(
+            imx5_path or _find_file(self.dirpath, "accelero"), "accelero"
+        )
+        self.gyroscope = IMUSensor(imx5_path or _find_file(self.dirpath, "gyro"), "gyro")
         self.magnetometer = IMUSensor(_find_file(self.dirpath, "magneto"), "magneto")
 
     def load_all(self) -> None:

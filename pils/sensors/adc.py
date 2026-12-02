@@ -182,8 +182,13 @@ class ADC:
             Defaults to 16 if not found.
         """
         path = Path(path)
-        files = sorted(f for f in path.glob("*") if f.name.lower().endswith("adc.bin"))
-        legacy = sorted(path.glob("*_ADC.pck")) + sorted(path.glob("*_ADC_*.pck"))
+        files = sorted(
+            f for f in path.glob("*")
+            if f.name.lower().endswith("adc.bin") and not f.name.startswith(".")  # skip macOS ._ files
+        )
+        legacy = sorted(
+            p for p in [*path.glob("*_ADC.pck"), *path.glob("*_ADC_*.pck")] if not p.name.startswith(".")
+        )
         if not files and not legacy:
             raise FileNotFoundError(f"No ADC file (*_ADC.bin, *_ADC*.pck) in {path}")
         # 2022 and 2023 payloads: pickle files (see pils.sensors.legacy)
@@ -223,7 +228,8 @@ class ADC:
         """
         # Look for config file in the same directory as the ADC file
         adc_dir = os.path.dirname(self.data_path)
-        config_files = glob.glob(os.path.join(adc_dir, "*_config.yml"))
+        config_files = [f for f in glob.glob(os.path.join(adc_dir, "*_config.yml"))
+                        if not os.path.basename(f).startswith(".")]
 
         if not config_files:
             # Also try just config.yml
