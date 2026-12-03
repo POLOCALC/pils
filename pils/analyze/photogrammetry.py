@@ -51,6 +51,7 @@ DEFAULT_MOUNT_ROTATION_ZYX_DEG = {"sony": [-90.0, 0.0, 0.0], "alvium": [0.0, 0.0
 # PhotogrammetryConfig
 # ---------------------------------------------------------------------------
 
+
 class PhotogrammetryConfig:
     """Load and expose photogrammetry pipeline parameters from a YAML config file.
 
@@ -81,8 +82,12 @@ class PhotogrammetryConfig:
         Full parsed YAML content.
     """
 
-    def __init__(self, config_path: str | Path, camera_model: str | None = None,
-                 lens: str | int | None = None) -> None:
+    def __init__(
+        self,
+        config_path: str | Path,
+        camera_model: str | None = None,
+        lens: str | int | None = None,
+    ) -> None:
         import yaml
 
         self.config_path = Path(config_path)
@@ -100,8 +105,11 @@ class PhotogrammetryConfig:
         self._parse()
 
     def settings(self) -> dict[str, Any]:
-        """Settings as used by the run (JSON-ready), including changes made after loading
-        (e.g. finder.method forced to "constellation" by examples/photogrammetry.py)."""
+        """Return the settings as used by the run (JSON-ready).
+
+        Includes changes made after loading (e.g. finder.method forced to "constellation" by examples/photogrammetry.py).
+        """
+
         def plain(v):
             if isinstance(v, np.ndarray):
                 return v.tolist()
@@ -113,26 +121,28 @@ class PhotogrammetryConfig:
                 return [plain(x) for x in v]
             return v
 
-        return plain({
-            "camera_model": self.camera_model,
-            "lens": self.lens,
-            "camera_block": self.camera_block,
-            "camera_matrix": self.camera_matrix,
-            "distortion_coeffs": self.distortion_coeffs,
-            "mount_rotation_zyx_deg": self.mount_rotation_zyx_deg,
-            "reference_point": self.reference_point,
-            "dji_base_logged": self.dji_base_logged,
-            "rtk_base": self.rtk_base,
-            "lever_arm_enu": self.lever_arm_enu,
-            "finder": self.finder,
-            "target_filter": self.target_filter,
-            "pnp": self.pnp,
-            "mcmc": self.mcmc,
-            "drone_correlation": self.drone_correlation,
-            "telescope": self.telescope,
-            "polarization": self.polarization,
-            "beam": self.beam,
-        })
+        return plain(
+            {
+                "camera_model": self.camera_model,
+                "lens": self.lens,
+                "camera_block": self.camera_block,
+                "camera_matrix": self.camera_matrix,
+                "distortion_coeffs": self.distortion_coeffs,
+                "mount_rotation_zyx_deg": self.mount_rotation_zyx_deg,
+                "reference_point": self.reference_point,
+                "dji_base_logged": self.dji_base_logged,
+                "rtk_base": self.rtk_base,
+                "lever_arm_enu": self.lever_arm_enu,
+                "finder": self.finder,
+                "target_filter": self.target_filter,
+                "pnp": self.pnp,
+                "mcmc": self.mcmc,
+                "drone_correlation": self.drone_correlation,
+                "telescope": self.telescope,
+                "polarization": self.polarization,
+                "beam": self.beam,
+            }
+        )
 
     # def _parse(self) -> None:
     #     model_key = self._resolve_camera_model()
@@ -161,13 +171,19 @@ class PhotogrammetryConfig:
 
         # ← ADD THIS
         raw_base = pipeline.get("dji_base_logged")
-        self.dji_base_logged = np.array(raw_base, dtype="double") if raw_base is not None else None
+        self.dji_base_logged = (
+            np.array(raw_base, dtype="double") if raw_base is not None else None
+        )
         # Which DJI RTK base the drone used, as named in the CSV ("M400", "oldM600", "newM600", ...):
         # GenParamFile reads "<rtk_base>_base" / "<rtk_base>_base_broadcast". None -> old CSV format.
         self.rtk_base = pipeline.get("rtk_base")
 
         raw_lever_arm = pipeline.get("lever_arm_enu")
-        self.lever_arm_enu = np.array(raw_lever_arm, dtype="double") if raw_lever_arm is not None else None
+        self.lever_arm_enu = (
+            np.array(raw_lever_arm, dtype="double")
+            if raw_lever_arm is not None
+            else None
+        )
 
         self.finder = pipeline.get("finder", {})
         self.target_filter = pipeline.get("target_filter", {})
@@ -182,7 +198,9 @@ class PhotogrammetryConfig:
     def _load_camera_block(self, key: str) -> None:
         cam = self.raw.get(key, {})
         if not cam:
-            raise ValueError(f"Camera calibration block '{key}' not found in {self.config_path}")
+            raise ValueError(
+                f"Camera calibration block '{key}' not found in {self.config_path}"
+            )
         self.camera_block = key
         self.camera_matrix = np.array(cam["camera_matrix"], dtype=np.float64)
         self.distortion_coeffs = np.array(cam["distortion_coeffs"], dtype=np.float64)
@@ -190,7 +208,9 @@ class PhotogrammetryConfig:
         # deg about the camera axes. Missing -> the camera's usual mount (Sony +90 deg about the LOS).
         mount = cam.get("mount_rotation_zyx_deg")
         if mount is None:
-            mount = DEFAULT_MOUNT_ROTATION_ZYX_DEG.get(self.camera_model, [0.0, 0.0, 0.0])
+            mount = DEFAULT_MOUNT_ROTATION_ZYX_DEG.get(
+                self.camera_model, [0.0, 0.0, 0.0]
+            )
         self.mount_rotation_zyx_deg = np.array(mount, dtype=np.float64).reshape(3)
 
     @property
@@ -201,13 +221,20 @@ class PhotogrammetryConfig:
     def lens_candidates(self) -> dict:
         """{lens: (camera_matrix, distortion_coeffs)} of every `<camera>_camera_<lens>` block."""
         base = f"{self.camera_model}_camera_"
-        return {k[len(base):]: (np.array(v["camera_matrix"], dtype=np.float64),
-                                np.array(v["distortion_coeffs"], dtype=np.float64))
-                for k, v in self.raw.items() if k.startswith(base) and isinstance(v, dict)}
+        return {
+            k[len(base) :]: (
+                np.array(v["camera_matrix"], dtype=np.float64),
+                np.array(v["distortion_coeffs"], dtype=np.float64),
+            )
+            for k, v in self.raw.items()
+            if k.startswith(base) and isinstance(v, dict)
+        }
 
     def with_lens(self, lens) -> "PhotogrammetryConfig":
-        """Copy of this config on the `<camera>_camera_<lens>` block; changes made after loading (e.g.
-        finder.method forced to "constellation", refine_threshold from the colour tuner) are kept."""
+        """Copy of this config on the `<camera>_camera_<lens>` block.
+
+        Changes made after loading (e.g. finder.method forced to "constellation", refine_threshold from the colour tuner) are kept.
+        """
         import copy
 
         lens = str(lens).strip().lower().removesuffix("mm")
@@ -220,7 +247,9 @@ class PhotogrammetryConfig:
         return new
 
     def _resolve_camera_model(self) -> str:
-        model = normalize_camera_model(self.camera_model) or self._camera_in_yaml(self.raw)
+        model = normalize_camera_model(self.camera_model) or self._camera_in_yaml(
+            self.raw
+        )
         if model is None:
             raise ValueError(
                 f"{self.config_path} contains multiple camera calibrations and no `camera` key. "
@@ -232,16 +261,24 @@ class PhotogrammetryConfig:
         # (e.g. alvium_camera_25) if present, else the lens-less `<model>_camera` (e.g. sony_camera).
         if self.lens is None and self.raw.get("lens") is not None:
             self.lens = self.raw["lens"]
-        lens = None if self.lens is None else str(self.lens).strip().lower().removesuffix("mm")
+        lens = (
+            None
+            if self.lens is None
+            else str(self.lens).strip().lower().removesuffix("mm")
+        )
         self.lens = lens
         base = f"{model}_camera"
         lens_blocks = sorted(k for k in self.raw if k.startswith(f"{base}_"))
         if lens == "auto":
-            if lens_blocks:          # placeholder block until run_analysis picks the lens (with_lens)
+            if (
+                lens_blocks
+            ):  # placeholder block until run_analysis picks the lens (with_lens)
                 key = lens_blocks[0]
                 self.camera_block = key
                 return key
-            self.lens = lens = None  # camera without lens blocks (sony): nothing to choose
+            self.lens = lens = (
+                None  # camera without lens blocks (sony): nothing to choose
+            )
         if lens is not None and f"{base}_{lens}" in self.raw:
             key = f"{base}_{lens}"
         elif base in self.raw:
@@ -261,7 +298,7 @@ class PhotogrammetryConfig:
 
     @staticmethod
     def _camera_in_yaml(raw: dict) -> str | None:
-        """The top-level ``camera`` key, else the single ``*_camera`` block, else None."""
+        """Return the top-level ``camera`` key, else the single ``*_camera`` block, else None."""
         if raw.get("camera"):
             return normalize_camera_model(raw["camera"])
         camera_keys = [k for k in raw if k.endswith("_camera")]
@@ -272,10 +309,11 @@ class PhotogrammetryConfig:
         """Camera a config file is for (``camera`` key or single camera block), None if it doesn't say."""
         import yaml
 
-        with open(config_path, "r") as f:
+        with open(config_path) as f:
             return PhotogrammetryConfig._camera_in_yaml(yaml.safe_load(f) or {})
 
     def __repr__(self) -> str:
+        """Return a short description of the config."""
         return (
             f"PhotogrammetryConfig(config={self.config_path}, camera={self.camera_model}, "
             f"block={self.camera_block}, "
@@ -283,8 +321,11 @@ class PhotogrammetryConfig:
         )
 
 
-def load_flight_camera(flight: Flight, camera_model: str | None = None,
-                       images_dir: str | Path | None = None):
+def load_flight_camera(
+    flight: Flight,
+    camera_model: str | None = None,
+    images_dir: str | Path | None = None,
+):
     """Load the flight's camera for the pipeline and return its ``Camera`` object.
 
     ``camera_model`` (usually ``PhotogrammetryConfig.camera_model``, config key ``camera``):
@@ -296,13 +337,23 @@ def load_flight_camera(flight: Flight, camera_model: str | None = None,
     camera_model = normalize_camera_model(camera_model)
     aux = Path(flight.flight_info["aux_data_folder_path"])
     cam_dir = aux / "camera"
-    has_mp4 = cam_dir.is_dir() and any(p.suffix.lower() == ".mp4" for p in cam_dir.iterdir())
-    if cam_dir.is_dir() and (camera_model == "alvium" or (camera_model is None and not has_mp4)):
+    has_mp4 = cam_dir.is_dir() and any(
+        p.suffix.lower() == ".mp4" for p in cam_dir.iterdir()
+    )
+    if cam_dir.is_dir() and (
+        camera_model == "alvium" or (camera_model is None and not has_mp4)
+    ):
         from IPA_flight.IPA_flight.utils import convert_alvium_raw_frames
-        out_dir = Path(images_dir) if images_dir is not None else aux.parent / "proc" / "images"
+
+        out_dir = (
+            Path(images_dir)
+            if images_dir is not None
+            else aux.parent / "proc" / "images"
+        )
         convert_alvium_raw_frames(cam_dir, out_dir)  # no-op if the png exist
-    flight.add_camera_data(use_photogrammetry=False, camera_model=camera_model,
-                           images_dir=images_dir)
+    flight.add_camera_data(
+        use_photogrammetry=False, camera_model=camera_model, images_dir=images_dir
+    )
     return flight.raw_data.payload_data.camera_obj
 
 
@@ -356,22 +407,26 @@ class PhotogrammetryAnalysis:
 
         flight_path = Path(flight.flight_path)
         if not flight_path.exists() or not flight_path.is_dir():
-            raise ValueError(f"flight_path must be an existing directory. Got: {flight_path}")
+            raise ValueError(
+                f"flight_path must be an existing directory. Got: {flight_path}"
+            )
 
         self.flight = flight
         self.flight_path = flight_path
         self.photogrammetry_dir = self.flight_path / "proc" / "photogrammetry"
 
-        logger.info(f"Initialized photogrammetry analysis for flight: {self.flight_path}")
+        logger.info(
+            f"Initialized photogrammetry analysis for flight: {self.flight_path}"
+        )
 
     # ------------------------------------------------------------------
     # Time base (pils synchronizer)
     # ------------------------------------------------------------------
 
     def _synced_inputs(self, use_sync: bool = True):
-        """
-        Flight and camera with the drone, Litchi, camera and inclinometer tables on
-        the payload GPS clock, as ``flight.sync(common_time=False)`` gives them.
+        """Flight and camera with the drone, Litchi, camera and inclinometer tables on the payload GPS clock.
+
+        As ``flight.sync(common_time=False)`` gives them.
 
         The tables are not resampled (IPA_flight needs every drone fix and each
         camera frame's own timestamp), only their time is shifted -- and, when the
@@ -418,7 +473,8 @@ class PhotogrammetryAnalysis:
         if aligned.sync_reference != "payload_gps":
             logger.warning(
                 "The payload GPS is not the sync reference (%s): times are on the "
-                "drone GPS clock", aligned.sync_reference,
+                "drone GPS clock",
+                aligned.sync_reference,
             )
         litchi_dt = float(offsets.get("litchi_gps", 0.0))
         applied = {
@@ -435,7 +491,9 @@ class PhotogrammetryAnalysis:
         def with_datetime(table: pl.DataFrame) -> pl.DataFrame:
             # `datetime` = the shifted `timestamp` (the sync only shifts `timestamp`)
             return table.with_columns(
-                pl.from_epoch((pl.col("timestamp") * 1e6).round().cast(pl.Int64), time_unit="us")
+                pl.from_epoch(
+                    (pl.col("timestamp") * 1e6).round().cast(pl.Int64), time_unit="us"
+                )
                 .dt.replace_time_zone("UTC")
                 .alias("datetime")
             )
@@ -446,9 +504,11 @@ class PhotogrammetryAnalysis:
         # next epoch (RTK 5 Hz in rows at ~1 kHz): keep the row where a position first
         # appears, as pils.drones.sources.telemetry_positions does -- interpolating
         # the held values would lag the drone by up to one epoch
-        held = (pl.col("lat_deg") == pl.col("lat_deg").shift()) & (
-            pl.col("lon_deg") == pl.col("lon_deg").shift()
-        ) & (pl.col("h_ell_m") == pl.col("h_ell_m").shift())
+        held = (
+            (pl.col("lat_deg") == pl.col("lat_deg").shift())
+            & (pl.col("lon_deg") == pl.col("lon_deg").shift())
+            & (pl.col("h_ell_m") == pl.col("h_ell_m").shift())
+        )
         drone = drone.sort("timestamp").filter(~held.fill_null(False))
         litchi = with_datetime(synced["litchi"]) if "litchi" in synced else dd.litchi
 
@@ -464,7 +524,9 @@ class PhotogrammetryAnalysis:
             table = table.with_columns(pl.col("timestamp") + applied["camera"])
         camera.data = (table, model)
         if camera.tstart is not None:
-            camera.tstart = camera.tstart + datetime.timedelta(seconds=applied["camera"])
+            camera.tstart = camera.tstart + datetime.timedelta(
+                seconds=applied["camera"]
+            )
 
         aligned.raw_data = copy.copy(flight.raw_data)
         aligned.raw_data.drone_data = copy.copy(dd)
@@ -517,15 +579,19 @@ class PhotogrammetryAnalysis:
                         )
                     if "datetime" in drone_df.columns:
                         try:
-                            drone_df["datetime"] = drone_df["datetime"].dt.tz_convert(None)
+                            drone_df["datetime"] = drone_df["datetime"].dt.tz_convert(
+                                None
+                            )
                         except Exception:
-                            drone_df["datetime"] = drone_df["datetime"].dt.tz_localize(None)
+                            drone_df["datetime"] = drone_df["datetime"].dt.tz_localize(
+                                None
+                            )
             except Exception:
                 pass
 
             # ── litchi DataFrame ──────────────────────────────────────
             litchi_raw = getattr(drone_data_attr, "litchi", None)
-            litchi_df  = None
+            litchi_df = None
 
             if litchi_raw is not None:
                 try:
@@ -546,20 +612,27 @@ class PhotogrammetryAnalysis:
                             litchi_df = pd.DataFrame()
 
                 try:
-                    if isinstance(litchi_df, pd.DataFrame) and "datetime" in litchi_df.columns:
+                    if (
+                        isinstance(litchi_df, pd.DataFrame)
+                        and "datetime" in litchi_df.columns
+                    ):
                         litchi_df["datetime"] = pd.to_datetime(
                             litchi_df["datetime"], errors="coerce", utc=True
                         )
                         try:
-                            litchi_df["datetime"] = litchi_df["datetime"].dt.tz_convert(None)
+                            litchi_df["datetime"] = litchi_df["datetime"].dt.tz_convert(
+                                None
+                            )
                         except Exception:
-                            litchi_df["datetime"] = litchi_df["datetime"].dt.tz_localize(None)
+                            litchi_df["datetime"] = litchi_df[
+                                "datetime"
+                            ].dt.tz_localize(None)
                 except Exception:
                     pass
 
             litchi_obj = SimpleNamespace(data=litchi_df)
-            drone_ns   = SimpleNamespace(drone=drone_df, litchi=litchi_obj)
-            raw_ns     = SimpleNamespace(
+            drone_ns = SimpleNamespace(drone=drone_df, litchi=litchi_obj)
+            raw_ns = SimpleNamespace(
                 drone_data=drone_ns,
                 payload_data=getattr(raw_data_attr, "payload_data", None),
             )
@@ -629,23 +702,35 @@ class PhotogrammetryAnalysis:
         # independent, so run them one by one and stack the stored results.
         if config.finder.get("method") == "constellation":
             summary = PhotogrammetryAnalysis.run_batch(
-                flights, csv_file, config, output_dir=output_dir,
-                start_from_dict=start_from_dict, target_indices=target_indices,
+                flights,
+                csv_file,
+                config,
+                output_dir=output_dir,
+                start_from_dict=start_from_dict,
+                target_indices=target_indices,
                 mcmc_solution=mcmc_solution,
             )
             results = [
-                pl.read_parquet(Path(r.output_dir) / "attitude_reconstruction.parquet")
-                .with_columns(pl.lit(i).alias("flight_idx"))
-                for i, r in summary.iterrows() if r.status == "ok"
+                pl.read_parquet(
+                    Path(r.output_dir) / "attitude_reconstruction.parquet"
+                ).with_columns(pl.lit(i).alias("flight_idx"))
+                for i, r in summary.iterrows()
+                if r.status == "ok"
             ]
-            return pl.concat(results, how="diagonal_relaxed") if results else pl.DataFrame()
+            return (
+                pl.concat(results, how="diagonal_relaxed")
+                if results
+                else pl.DataFrame()
+            )
 
         # ── 1. Prepare all flights: drone + camera data ────────────────────
-        wrappers      = []   # dh_wrapper per valid flight
-        valid_flights = []   # (original_index, flight, camera_obj)
+        wrappers = []  # dh_wrapper per valid flight
+        valid_flights = []  # (original_index, flight, camera_obj)
 
         for i, flight in enumerate(flights):
-            print(f"\n{'='*60}\n  Preparing flight {i + 1}/{len(flights)}\n{'='*60}")
+            print(
+                f"\n{'=' * 60}\n  Preparing flight {i + 1}/{len(flights)}\n{'=' * 60}"
+            )
 
             try:
                 flight.add_drone_data()
@@ -659,7 +744,9 @@ class PhotogrammetryAnalysis:
                 print(f"[SKIP] Flight {i + 1}: camera data failed: {e}")
                 continue
 
-            wrappers.append(PhotogrammetryAnalysis._build_dh_wrapper(flight, camera_obj))
+            wrappers.append(
+                PhotogrammetryAnalysis._build_dh_wrapper(flight, camera_obj)
+            )
             valid_flights.append((i, flight, camera_obj))
 
         if not wrappers:
@@ -669,8 +756,10 @@ class PhotogrammetryAnalysis:
         # ── 2. Build TargetFinder from first valid flight's params ─────────
         first_flight = valid_flights[0][1]
         if getattr(config, "lens_auto", False):
-            raise ValueError("lens: auto is resolved per flight (run_analysis); the multi-video tracking uses one "
-                             "camera matrix for every video -- set `lens` (or lens=) for this run.")
+            raise ValueError(
+                "lens: auto is resolved per flight (run_analysis); the multi-video tracking uses one "
+                "camera matrix for every video -- set `lens` (or lens=) for this run."
+            )
         # params = GenParamFile.GeoPlot(
         #     csv_file=str(csv_file),
         #     reference_point=config.reference_point,
@@ -680,12 +769,14 @@ class PhotogrammetryAnalysis:
 
         # AFTER
         params = GenParamFile.GeoPlot(
-                csv_file=str(csv_file),
-                reference_point=config.reference_point,
-                flight=first_flight,                   # ← fix 1: use first_flight
-                dji_base_logged=getattr(config, "dji_base_logged", None),
-                rtk_base=PhotogrammetryAnalysis._resolve_rtk_base(config, first_flight, csv_file)[0],
-            )
+            csv_file=str(csv_file),
+            reference_point=config.reference_point,
+            flight=first_flight,  # ← fix 1: use first_flight
+            dji_base_logged=getattr(config, "dji_base_logged", None),
+            rtk_base=PhotogrammetryAnalysis._resolve_rtk_base(
+                config, first_flight, csv_file
+            )[0],
+        )
 
         geodetic_targets_filtered = (
             [params["geodetic_targets"][i] for i in target_indices]
@@ -695,7 +786,7 @@ class PhotogrammetryAnalysis:
 
         target_finder = TargetFinder(
             wrappers[0],
-            geodetic_targets_filtered,                 # ← fix 2: filtered list
+            geodetic_targets_filtered,  # ← fix 2: filtered list
             params["geodetic_tel_positions"],
             params["image_tel_positions"],
             config.camera_matrix,
@@ -708,16 +799,17 @@ class PhotogrammetryAnalysis:
         # Strip tg_by_hand from finder kwargs — finderSequentialMultiVideo
         # takes it as a dedicated argument.
         finder_kwargs = {k: v for k, v in config.finder.items() if k != "tg_by_hand"}
-        tg_by_hand    = config.finder.get("tg_by_hand", "click_with_tel")
+        tg_by_hand = config.finder.get("tg_by_hand", "click_with_tel")
 
         if start_from_dict:
             # Resume path: skip tracking, load targets from file
-            from IPA_flight.IPA_flight.utils import load_dictionary
             print(f"\n⏭  Resuming from {start_from_dict} — skipping step p2.")
-            all_targets_df = None   # signal to per-flight steps to load from file
+            all_targets_df = None  # signal to per-flight steps to load from file
         else:
-            print(f"\n🎬 Running finderSequentialMultiVideo across {len(wrappers)} video(s) "
-                  f"[mode: {tg_by_hand}] …")
+            print(
+                f"\n🎬 Running finderSequentialMultiVideo across {len(wrappers)} video(s) "
+                f"[mode: {tg_by_hand}] …"
+            )
             all_targets_df = target_finder.finderSequentialMultiVideo(
                 video_list=wrappers,
                 tg_by_hand=tg_by_hand,
@@ -727,8 +819,10 @@ class PhotogrammetryAnalysis:
         # ── 4. Run remaining pipeline steps per flight ─────────────────────
         all_results = []
 
-        for list_idx, (orig_idx, flight, camera_obj) in enumerate(valid_flights):
-            print(f"\n{'='*60}\n  Pipeline steps p3–p6: flight {orig_idx + 1}\n{'='*60}")
+        for list_idx, (orig_idx, flight, _camera_obj) in enumerate(valid_flights):
+            print(
+                f"\n{'=' * 60}\n  Pipeline steps p3–p6: flight {orig_idx + 1}\n{'=' * 60}"
+            )
 
             # Slice this flight's tracking rows out of the combined DataFrame
             if all_targets_df is not None:
@@ -749,7 +843,9 @@ class PhotogrammetryAnalysis:
                     mcmc_solution=mcmc_solution,
                     target_indices=target_indices,
                 )
-                result = result.photogrammetry_data.with_columns([pl.lit(orig_idx).alias("flight_idx")])
+                result = result.photogrammetry_data.with_columns(
+                    [pl.lit(orig_idx).alias("flight_idx")]
+                )
                 all_results.append(result)
             except Exception as e:
                 print(f"[SKIP] Flight {orig_idx + 1} pipeline steps failed: {e}")
@@ -833,12 +929,14 @@ class PhotogrammetryAnalysis:
         def config_path_for(camera_model):
             c = configs.get(camera_model) if isinstance(configs, dict) else configs
             if c is None:
-                raise ValueError(f"No config given for camera {camera_model!r} "
-                                 f"(configs has {sorted(configs)})")
+                raise ValueError(
+                    f"No config given for camera {camera_model!r} "
+                    f"(configs has {sorted(configs)})"
+                )
             return c.config_path if isinstance(c, PhotogrammetryConfig) else Path(c)
 
         if isinstance(configs, dict):
-            wanted_camera = None                 # each flight's own camera, then its config
+            wanted_camera = None  # each flight's own camera, then its config
         elif isinstance(configs, PhotogrammetryConfig):
             wanted_camera = configs.camera_model
         else:
@@ -854,24 +952,49 @@ class PhotogrammetryAnalysis:
                 warnings.filterwarnings("ignore", message=".*non-interactive.*")
                 for n, item in enumerate(flights, 1):
                     t0 = time.time()
-                    row = dict(flight_name=str(item), camera=None, status="failed", n_frames=0,
-                               median_projection_error=np.nan, sync_offsets_s=None,
-                               version=None, output_dir=None, error=None)
+                    row = dict(
+                        flight_name=str(item),
+                        camera=None,
+                        status="failed",
+                        n_frames=0,
+                        median_projection_error=np.nan,
+                        sync_offsets_s=None,
+                        version=None,
+                        output_dir=None,
+                        error=None,
+                    )
                     camera_obj = None
                     try:
                         if isinstance(item, Flight):
                             flight = item
                         else:
-                            info = loader.load_single_flight(flight_name=item) if isinstance(item, str) else item
+                            info = (
+                                loader.load_single_flight(flight_name=item)
+                                if isinstance(item, str)
+                                else item
+                            )
                             if info is None:
-                                raise FileNotFoundError(f"Flight {item!r} not found under {data_root}")
+                                raise FileNotFoundError(
+                                    f"Flight {item!r} not found under {data_root}"
+                                )
                             flight = Flight(info)
-                        row["flight_name"] = flight.flight_info.get("flight_name") or Path(flight.flight_path).name
-                        print(f"\n{'=' * 60}\n  [{n}/{len(flights)}] {row['flight_name']}\n{'=' * 60}")
+                        row["flight_name"] = (
+                            flight.flight_info.get("flight_name")
+                            or Path(flight.flight_path).name
+                        )
+                        print(
+                            f"\n{'=' * 60}\n  [{n}/{len(flights)}] {row['flight_name']}\n{'=' * 60}"
+                        )
 
                         photo = PhotogrammetryAnalysis(flight)
-                        if skip_existing and output_dir is None and photo.list_versions():
-                            row.update(status="skipped", error="already has a stored version")
+                        if (
+                            skip_existing
+                            and output_dir is None
+                            and photo.list_versions()
+                        ):
+                            row.update(
+                                status="skipped", error="already has a stored version"
+                            )
                             print("⏭  already processed -- skipped")
                             continue
 
@@ -882,14 +1005,20 @@ class PhotogrammetryAnalysis:
                             try:
                                 flight.add_sensor_data(sensor)
                             except Exception as e:
-                                logger.warning(f"{row['flight_name']}: payload {sensor} not loaded: {e}")
+                                logger.warning(
+                                    f"{row['flight_name']}: payload {sensor} not loaded: {e}"
+                                )
 
                         camera_model = camera_obj.data[1]
                         row["camera"] = camera_model
-                        cfg = PhotogrammetryConfig(config_path_for(camera_model), camera_model=camera_model)
+                        cfg = PhotogrammetryConfig(
+                            config_path_for(camera_model), camera_model=camera_model
+                        )
                         if cfg.finder.get("method") != "constellation":
-                            print(f"ℹ  {cfg.config_path.name}: finder.method "
-                                  f"{cfg.finder.get('method')!r} -> 'constellation' (no clicks)")
+                            print(
+                                f"ℹ  {cfg.config_path.name}: finder.method "
+                                f"{cfg.finder.get('method')!r} -> 'constellation' (no clicks)"
+                            )
                         cfg.finder = {**cfg.finder, "method": "constellation"}
 
                         version = photo.run_analysis(
@@ -902,20 +1031,30 @@ class PhotogrammetryAnalysis:
                             **run_kwargs,
                         )
                         res = version.photogrammetry_data
-                        pe = res["projection_error"].drop_nulls().drop_nans() if "projection_error" in res.columns else None
+                        pe = (
+                            res["projection_error"].drop_nulls().drop_nans()
+                            if "projection_error" in res.columns
+                            else None
+                        )
                         row.update(
                             status="ok",
                             n_frames=int(res["frame"].n_unique()),
-                            median_projection_error=float(pe.median()) if pe is not None and len(pe) else np.nan,
+                            median_projection_error=float(pe.median())
+                            if pe is not None and len(pe)
+                            else np.nan,
                             sync_offsets_s=version.metadata.get("sync_offsets_s"),
                             version=version.version_name,
                             output_dir=version.metadata.get("output_dir"),
                         )
-                        print(f"✅ {row['flight_name']}: {row['n_frames']} frames, median projection "
-                              f"error {row['median_projection_error']:.2f} px")
+                        print(
+                            f"✅ {row['flight_name']}: {row['n_frames']} frames, median projection "
+                            f"error {row['median_projection_error']:.2f} px"
+                        )
                     except Exception as e:
                         row["error"] = f"{type(e).__name__}: {e}"
-                        logger.error(f"{row['flight_name']} failed:\n{traceback.format_exc()}")
+                        logger.error(
+                            f"{row['flight_name']} failed:\n{traceback.format_exc()}"
+                        )
                         print(f"❌ {row['flight_name']}: {row['error']}")
                     finally:
                         row["elapsed_s"] = round(time.time() - t0, 1)
@@ -1009,29 +1148,31 @@ class PhotogrammetryAnalysis:
         PhotogrammetryVersion
             Final merged photogrammetry result (``.photogrammetry_data``) + metadata.
         """
-        from IPA_flight.IPA_flight.utils import (
-            draw_results_on_last_frame,
-            save_intermediate_results,
-            load_dictionary,
-            plot_attitude,
-            plot_drone_gps_alignment,
-            plot_telescope_attitude,
-            plot_targets_coordinates,
-            plot_telescope_pointing,
-            plot_beam_projection,
-        )
-        from IPA_flight.IPA_flight.finder import TargetFinder
         from IPA_flight.IPA_flight.attitude import AttitudeReconstruction
-        from IPA_flight.IPA_flight.drone import DroneData as IPADroneData
-        from IPA_flight.IPA_flight.polAng import PolarizationAngle
         from IPA_flight.IPA_flight.beam import GaussianBeam
+        from IPA_flight.IPA_flight.drone import DroneData as IPADroneData
+
         # from IPA_flight.IPA_flight.telescope import ConcerningTelescope
         from IPA_flight.IPA_flight.genParamFile import GenParamFile
+        from IPA_flight.IPA_flight.polAng import PolarizationAngle
+        from IPA_flight.IPA_flight.utils import (
+            draw_results_on_last_frame,
+            load_dictionary,
+            plot_attitude,
+            plot_beam_projection,
+            plot_drone_gps_alignment,
+            plot_targets_coordinates,
+            plot_telescope_attitude,
+            plot_telescope_pointing,
+            save_intermediate_results,
+        )
 
         # ── Time base: drone + camera shifted onto the payload GPS clock ───
         flight, camera, sync_offsets = self._synced_inputs(use_sync)
         loaded_camera = camera.data[1] if camera is not None and camera.data else None
-        if loaded_camera is not None and loaded_camera != getattr(config, "camera_model", loaded_camera):
+        if loaded_camera is not None and loaded_camera != getattr(
+            config, "camera_model", loaded_camera
+        ):
             raise ValueError(
                 f"The flight's camera is {loaded_camera!r} but the config is for {config.camera_model!r}: "
                 f"load it with load_flight_camera(flight, {config.camera_model!r}) "
@@ -1057,17 +1198,20 @@ class PhotogrammetryAnalysis:
             check_results = output_dir / "plots"
 
         # ── rtk_base / lens "auto" -> resolved for this flight (per-flight copy of the config) ──
-        config, auto_report = self._resolve_auto(config, flight, camera, sync_offsets, csv_file, use_sync)
+        config, auto_report = self._resolve_auto(
+            config, flight, camera, sync_offsets, csv_file, use_sync
+        )
 
         # ── Parse targets from CSV ─────────────────────────────────────────
         params = self._geo_params(config, flight, csv_file)
         if target_indices is not None:
             params["geodetic_targets"] = [
-                params["geodetic_targets"][i]
-                for i in target_indices
+                params["geodetic_targets"][i] for i in target_indices
             ]
             if params.get("target_colors") is not None:
-                params["target_colors"] = [params["target_colors"][i] for i in target_indices]
+                params["target_colors"] = [
+                    params["target_colors"][i] for i in target_indices
+                ]
 
             # if "image_tel_positions" in params:
             #     params["image_tel_positions"] = [
@@ -1078,7 +1222,9 @@ class PhotogrammetryAnalysis:
         gps_offset = params["gps_offset"]
 
         # ── Build IPA_flight modules ───────────────────────────────────────
-        target_finder = self._build_target_finder(config, flight, camera, sync_offsets, params, use_sync)
+        target_finder = self._build_target_finder(
+            config, flight, camera, sync_offsets, params, use_sync
+        )
 
         attitude_reconstruction = AttitudeReconstruction(
             config.camera_matrix,
@@ -1111,40 +1257,47 @@ class PhotogrammetryAnalysis:
                 logger.info("Step p2: using precomputed targets from multi-flight run.")
                 return self._ensure_polars(precomputed_targets)
             return target_finder.finderSequential(**config.finder)
-        
+
         if mcmc_solution:
             print("\n⚠️  Using MCMC solution for step p3 (this may be very slow) …")
-            p3_step = lambda prev: attitude_reconstruction.run_mcmc(
-                prev,
-                **config.mcmc,
+
+            def p3_step(prev):
+                return attitude_reconstruction.run_mcmc(
+                    prev,
+                    **config.mcmc,
                 )
         else:
-            p3_step = lambda prev: attitude_reconstruction.run_pnp(
-                prev,
-                **config.pnp,
-            )
+
+            def p3_step(prev):
+                return attitude_reconstruction.run_pnp(
+                    prev,
+                    **config.pnp,
+                )
 
         steps = {
             "dictionary_p2.ecsv": _step_p2,
-           
             "dictionary_p3.ecsv": p3_step,
-            
             "dictionary_p4.ecsv": lambda prev: drone_data.correlate_drone_photo(
-                prev, gps_offset=gps_offset,
+                prev,
+                gps_offset=gps_offset,
                 lever_arm_enu=getattr(config, "lever_arm_enu", None),
-                **config.drone_correlation
+                **config.drone_correlation,
             ),
-            "dictionary_p5.ecsv": lambda prev: attitude_reconstruction._correct_tvec_with_gps(
-                dataDict=prev,
-                targetDict=load_dictionary(output_dir / "dictionary_p2.ecsv"),
+            "dictionary_p5.ecsv": lambda prev: (
+                attitude_reconstruction._correct_tvec_with_gps(
+                    dataDict=prev,
+                    targetDict=load_dictionary(output_dir / "dictionary_p2.ecsv"),
+                )
             ),
             # p6: LOS projection -- p5 attitude relative to each telescope-drone line of sight
             # (positions picked by name: params has all six, Lat included, for the click finder)
-            "dictionary_p6.ecsv": lambda prev: polarization_angle.gen_yaw_pitch_roll_all_telescopes(
-                prev,
-                GenParamFile.tel_positions_by_name(params, tel_names),
-                tel_names,
-                **config.polarization,
+            "dictionary_p6.ecsv": lambda prev: (
+                polarization_angle.gen_yaw_pitch_roll_all_telescopes(
+                    prev,
+                    GenParamFile.tel_positions_by_name(params, tel_names),
+                    tel_names,
+                    **config.polarization,
+                )
             ),
         }
 
@@ -1156,7 +1309,9 @@ class PhotogrammetryAnalysis:
             logger.info(f"Step p7 beam: {beam}")
             steps["dictionary_p7.ecsv"] = lambda prev: beam.project_p6(prev, Ec=Ec)
         else:
-            logger.warning(f"No `pipeline.beam` block in {config.config_path}: step p7 (Gaussian beam) skipped")
+            logger.warning(
+                f"No `pipeline.beam` block in {config.config_path}: step p7 (Gaussian beam) skipped"
+            )
 
         step_order = list(steps.keys())
 
@@ -1179,14 +1334,10 @@ class PhotogrammetryAnalysis:
             start_file = sfd_path.name
 
             if start_file not in step_order:
-                raise ValueError(
-                    f"Unknown starting dictionary: {start_file}"
-                )
+                raise ValueError(f"Unknown starting dictionary: {start_file}")
 
             start_index = step_order.index(start_file) + 1
-            current_dict = self._ensure_polars(
-                load_dictionary(str(sfd_path))
-            )
+            current_dict = self._ensure_polars(load_dictionary(str(sfd_path)))
 
             if start_file == "dictionary_p2.ecsv":
                 raw_path = output_dir / "dictionary_p2_raw.ecsv"
@@ -1233,9 +1384,7 @@ class PhotogrammetryAnalysis:
                     params["video_name"],
                 )
 
-            logger.info(
-                f"Resuming photogrammetry from: {sfd_path}"
-            )
+            logger.info(f"Resuming photogrammetry from: {sfd_path}")
 
         else:
             start_index = 0
@@ -1310,15 +1459,18 @@ class PhotogrammetryAnalysis:
         ]
 
         df_merged = (
-            p2
-            .join(p3, on="frame", how="full", coalesce=True)
+            p2.join(p3, on="frame", how="full", coalesce=True)
             .join(
                 p4.drop(["rvec_x", "rvec_y", "rvec_z"]),
-                on="frame", how="full", coalesce=True,
+                on="frame",
+                how="full",
+                coalesce=True,
             )
             .join(
                 p5.drop(["time", "drone_E", "drone_N", "drone_U"]),
-                on="frame", how="full", coalesce=True,
+                on="frame",
+                how="full",
+                coalesce=True,
             )
             .join(p6.drop("time"), on="frame", how="full", coalesce=True)
         )
@@ -1333,28 +1485,56 @@ class PhotogrammetryAnalysis:
         bock_version = self._bock_version(config.beam.get("bock_version"))
         tel_enu = self._telescopes_enu(params, tel_names)
         if check_results:
-            self._beam_plots(Path(check_results), config, beam, Ec, p5, bock_version, camera, tel_enu,
-                             tel_names)
+            self._beam_plots(
+                Path(check_results),
+                config,
+                beam,
+                Ec,
+                p5,
+                bock_version,
+                camera,
+                tel_enu,
+                tel_names,
+            )
         beam_bock = None
         if use_bock:
             if beam is None:
-                logger.warning("use_bock: no `pipeline.beam` block -- BOCK beam projection skipped")
+                logger.warning(
+                    "use_bock: no `pipeline.beam` block -- BOCK beam projection skipped"
+                )
             elif bock_version is None:
-                logger.warning(f"use_bock: no BOCK version in {self.flight_path / 'proc' / 'bock'} "
-                               "-- BOCK beam projection skipped")
+                logger.warning(
+                    f"use_bock: no BOCK version in {self.flight_path / 'proc' / 'bock'} "
+                    "-- BOCK beam projection skipped"
+                )
             else:
-                beam_bock = self._bock_beam(bock_version, p5, config, beam, Ec, params, tel_names, polarization_angle,
-                                            output_dir, save_intermediate_results, check_results,
-                                            plot_beam_projection)
+                beam_bock = self._bock_beam(
+                    bock_version,
+                    p5,
+                    config,
+                    beam,
+                    Ec,
+                    params,
+                    tel_names,
+                    polarization_angle,
+                    output_dir,
+                    save_intermediate_results,
+                    check_results,
+                    plot_beam_projection,
+                )
 
         version = PhotogrammetryVersion(
             version_name=datetime.datetime.now().strftime("rev_%Y%m%d_%H%M%S"),
             photogrammetry_data=df_merged,
             metadata={
                 "flight_name": flight_name,
-                "config_file": str(config.config_path.resolve()),  # absolute: BOCK re-opens it from elsewhere
+                "config_file": str(
+                    config.config_path.resolve()
+                ),  # absolute: BOCK re-opens it from elsewhere
                 "camera_model": camera.data[1] if camera.data else None,
-                "mount_rotation_zyx_deg": getattr(config, "mount_rotation_zyx_deg", np.zeros(3)).tolist(),
+                "mount_rotation_zyx_deg": getattr(
+                    config, "mount_rotation_zyx_deg", np.zeros(3)
+                ).tolist(),
                 "csv_file": str(csv_file),
                 "output_dir": str(output_dir),
                 "sync_offsets_s": sync_offsets,
@@ -1363,14 +1543,20 @@ class PhotogrammetryAnalysis:
                 "mcmc_solution": mcmc_solution,
                 "num_rows": df_merged.height,
                 "use_bock": bool(use_bock),
-                "bock_version": bock_version.version_name if beam_bock is not None else None,
-                "bock_photo_version": bock_version.metadata.get("photo_version") if beam_bock is not None else None,
-                "rtk_base": config.rtk_base,          # base actually used ("auto" resolved)
-                "rtk_base_detection": auto_report.get("rtk_base"),   # None unless rtk_base: auto
-                "lens": config.lens,                  # lens actually used ("auto" resolved)
-                "lens_detection": auto_report.get("lens"),           # None unless lens: auto
-                "config": config.settings(),          # settings as used (incl. changes made after loading)
-                "config_yaml": config.raw_text,       # the YAML file as it was at run time
+                "bock_version": bock_version.version_name
+                if beam_bock is not None
+                else None,
+                "bock_photo_version": bock_version.metadata.get("photo_version")
+                if beam_bock is not None
+                else None,
+                "rtk_base": config.rtk_base,  # base actually used ("auto" resolved)
+                "rtk_base_detection": auto_report.get(
+                    "rtk_base"
+                ),  # None unless rtk_base: auto
+                "lens": config.lens,  # lens actually used ("auto" resolved)
+                "lens_detection": auto_report.get("lens"),  # None unless lens: auto
+                "config": config.settings(),  # settings as used (incl. changes made after loading)
+                "config_yaml": config.raw_text,  # the YAML file as it was at run time
             },
             beam_bock=beam_bock,
         )
@@ -1383,18 +1569,24 @@ class PhotogrammetryAnalysis:
     # ------------------------------------------------------------------
 
     def resolve_auto_settings(self, config, csv_file, use_sync=True):
-        """(config, report): `rtk_base: auto` and `lens: auto` resolved for this flight, as run_analysis does
-        -- the RTK base from the drone log files + launchpad offset, the lens from a constellation match on a
+        """(config, report): `rtk_base: auto` and `lens: auto` resolved for this flight.
+
+        As run_analysis does -- the RTK base from the drone log files + launchpad offset, the lens from a constellation match on a
         few frames with each calibration block. The returned config is a copy (the given one is unchanged);
-        report = {"rtk_base": ..., "lens": ...} (None for a setting that was not "auto")."""
+        report = {"rtk_base": ..., "lens": ...} (None for a setting that was not "auto").
+        """
         flight, camera, sync_offsets = self._synced_inputs(use_sync)
-        return self._resolve_auto(config, flight, camera, sync_offsets, csv_file, use_sync)
+        return self._resolve_auto(
+            config, flight, camera, sync_offsets, csv_file, use_sync
+        )
 
     def _resolve_auto(self, config, flight, camera, sync_offsets, csv_file, use_sync):
         import copy
 
         # a config already resolved by resolve_auto_settings carries its report
-        report = dict(getattr(config, "auto_report", None) or {"rtk_base": None, "lens": None})
+        report = dict(
+            getattr(config, "auto_report", None) or {"rtk_base": None, "lens": None}
+        )
         rtk_base, rep = self._resolve_rtk_base(config, flight, csv_file)
         if rep is not None:
             report["rtk_base"] = rep
@@ -1402,11 +1594,19 @@ class PhotogrammetryAnalysis:
             config = copy.deepcopy(config)
             config.rtk_base = rtk_base
         if getattr(config, "lens_auto", False):
-            finder = self._build_target_finder(config, flight, camera, sync_offsets,
-                                               self._geo_params(config, flight, csv_file), use_sync)
+            finder = self._build_target_finder(
+                config,
+                flight,
+                camera,
+                sync_offsets,
+                self._geo_params(config, flight, csv_file),
+                use_sync,
+            )
             lens, report["lens"] = finder.probe_lens(
                 config.lens_candidates(),
-                scan_distance_threshold=config.finder.get("scan_distance_threshold", 10),
+                scan_distance_threshold=config.finder.get(
+                    "scan_distance_threshold", 10
+                ),
                 scan_margin=config.finder.get("scan_margin", 10),
                 **(config.finder.get("constellation") or {}),
             )
@@ -1427,7 +1627,9 @@ class PhotogrammetryAnalysis:
             rtk_base=config.rtk_base,
         )
 
-    def _build_target_finder(self, config, flight, camera, sync_offsets, params, use_sync):
+    def _build_target_finder(
+        self, config, flight, camera, sync_offsets, params, use_sync
+    ):
         from IPA_flight.IPA_flight.finder import TargetFinder
 
         target_finder = TargetFinder(
@@ -1451,8 +1653,11 @@ class PhotogrammetryAnalysis:
 
     @staticmethod
     def _resolve_rtk_base(config, flight, csv_file):
-        """(rtk_base for GenParamFile, detection report | None). config rtk_base "auto" -> detected
-        from the flight's drone log files + launchpad offset (IPA_flight.utils.detect_rtk_base)."""
+        """(rtk_base for GenParamFile, detection report | None).
+
+        config rtk_base "auto" -> detected
+        from the flight's drone log files + launchpad offset (IPA_flight.utils.detect_rtk_base).
+        """
         rtk_base = getattr(config, "rtk_base", None)
         if not (isinstance(rtk_base, str) and rtk_base.strip().lower() == "auto"):
             return rtk_base, None
@@ -1472,7 +1677,11 @@ class PhotogrammetryAnalysis:
 
         bock = BOCKAnalysis(self.flight)
         try:
-            return bock.load_version(version_name) if version_name else bock.get_latest_version()
+            return (
+                bock.load_version(version_name)
+                if version_name
+                else bock.get_latest_version()
+            )
         except KeyError as e:
             logger.warning(f"BOCK version: {e}")
             return None
@@ -1485,66 +1694,134 @@ class PhotogrammetryAnalysis:
 
         ref = np.asarray(params["reference_point"], dtype=float)
         pos = GenParamFile.tel_positions_by_name(params, tel_names)
-        return {n: np.array(pm.geodetic2enu(*p, *ref), dtype=float) for n, p in zip(tel_names, pos)}
+        return {
+            n: np.array(pm.geodetic2enu(*p, *ref), dtype=float)
+            for n, p in zip(tel_names, pos, strict=False)
+        }
 
-    def _beam_plots(self, plot_dir, config, beam, Ec, p5, bock_version, camera, tel_enu, tel_names) -> None:
-        """plots/bock_ekf_attitude.jpg (BOCK EKF vs p5) and plots/beam_image_<tel>_frame<f>.jpg (beam in image
-        space, p5 pose of the frame). A failing plot is logged, never raised."""
-        from pils.utils.bock_beam import beam_image_map, plot_beam_image_map, plot_bock_ekf
+    def _beam_plots(
+        self, plot_dir, config, beam, Ec, p5, bock_version, camera, tel_enu, tel_names
+    ) -> None:
+        """plots/bock_ekf_attitude.jpg (BOCK EKF vs p5) and plots/beam_image_<tel>_frame<f>.jpg.
+
+        The beam in image space, p5 pose of the frame. A failing plot is logged, never raised.
+        """
+        from pils.utils.bock_beam import (
+            beam_image_map,
+            plot_beam_image_map,
+            plot_bock_ekf,
+        )
 
         plot_dir.mkdir(parents=True, exist_ok=True)
         if bock_version is not None:
             try:
-                path = plot_bock_ekf(bock_version, p5, plot_dir / "bock_ekf_attitude.jpg")
+                path = plot_bock_ekf(
+                    bock_version, p5, plot_dir / "bock_ekf_attitude.jpg"
+                )
                 logger.info(f"BOCK EKF plot ({bock_version.version_name}): {path}")
             except Exception as e:
                 logger.warning(f"BOCK EKF plot failed: {type(e).__name__}: {e}")
         if beam is None:
             return
 
-        from scipy.spatial.transform import Rotation
         from IPA_flight.IPA_flight.finder import _read_frame
+        from scipy.spatial.transform import Rotation
 
         poses = p5.drop_nulls(["rvec_x_corr", "drone_E"]).sort("frame")
-        frames = config.beam.get("plot_frames") or [int(poses["frame"][poses.height // 2])]
-        names = [n for n in (config.beam.get("plot_telescopes") or tel_names) if n in tel_enu]
+        frames = config.beam.get("plot_frames") or [
+            int(poses["frame"][poses.height // 2])
+        ]
+        names = [
+            n for n in (config.beam.get("plot_telescopes") or tel_names) if n in tel_enu
+        ]
         for frame in frames:
             row = poses.filter(pl.col("frame") == int(frame))
             if row.height == 0:
-                logger.warning(f"Beam image map: frame {frame} has no p5 pose -- skipped")
+                logger.warning(
+                    f"Beam image map: frame {frame} has no p5 pose -- skipped"
+                )
                 continue
-            R_CW = Rotation.from_rotvec(row.select(["rvec_x_corr", "rvec_y_corr", "rvec_z_corr"]).to_numpy()[0]).as_matrix()
+            R_CW = Rotation.from_rotvec(
+                row.select(["rvec_x_corr", "rvec_y_corr", "rvec_z_corr"]).to_numpy()[0]
+            ).as_matrix()
             C = row.select(["drone_E", "drone_N", "drone_U"]).to_numpy()[0]
             try:
                 image = _read_frame(camera, int(frame))
                 size = image.shape[1::-1]
             except Exception as e:
-                logger.warning(f"Beam image map: frame {frame} not readable ({e}) -- drawn without the image")
-                image, size = None, (int(round(2 * config.camera_matrix[0, 2])), int(round(2 * config.camera_matrix[1, 2])))
+                logger.warning(
+                    f"Beam image map: frame {frame} not readable ({e}) -- drawn without the image"
+                )
+                image, size = (
+                    None,
+                    (
+                        int(round(2 * config.camera_matrix[0, 2])),
+                        int(round(2 * config.camera_matrix[1, 2])),
+                    ),
+                )
             for name in names:
                 try:
-                    im = beam_image_map(beam, R_CW, C, tel_enu, name, config.camera_matrix,
-                                        config.distortion_coeffs, size, Ec=Ec)
+                    im = beam_image_map(
+                        beam,
+                        R_CW,
+                        C,
+                        tel_enu,
+                        name,
+                        config.camera_matrix,
+                        config.distortion_coeffs,
+                        size,
+                        Ec=Ec,
+                    )
                     path = plot_dir / f"beam_image_{name}_frame{int(frame)}.jpg"
-                    plot_beam_image_map(im, image, outpath=path,
-                                        title=f"Beam on the {name} detector plane in image space, frame {int(frame)} (p5 pose)")
+                    plot_beam_image_map(
+                        im,
+                        image,
+                        outpath=path,
+                        title=f"Beam on the {name} detector plane in image space, frame {int(frame)} (p5 pose)",
+                    )
                     logger.info(f"Beam image map: {path}")
                 except Exception as e:
-                    logger.warning(f"Beam image map {name} frame {frame} failed: {type(e).__name__}: {e}")
+                    logger.warning(
+                        f"Beam image map {name} frame {frame} failed: {type(e).__name__}: {e}"
+                    )
 
-    def _bock_beam(self, bock_version, p5, config, beam, Ec, params, tel_names, polarization_angle, output_dir,
-                   save_intermediate_results, check_results, plot_beam_projection) -> pl.DataFrame:
-        """p6 + p7 on the BOCK EKF attitude: dictionary_p5_bock (EKF in the p5 format), dictionary_p6_bock,
-        dictionary_p7_bock.ecsv. Returns p7_bock."""
-        from pils.utils.bock_beam import bock_ekf_to_p5
+    def _bock_beam(
+        self,
+        bock_version,
+        p5,
+        config,
+        beam,
+        Ec,
+        params,
+        tel_names,
+        polarization_angle,
+        output_dir,
+        save_intermediate_results,
+        check_results,
+        plot_beam_projection,
+    ) -> pl.DataFrame:
+        """p6 + p7 on the BOCK EKF attitude.
+
+        Writes dictionary_p5_bock (EKF in the p5 format), dictionary_p6_bock,
+        dictionary_p7_bock.ecsv. Returns p7_bock.
+        """
         from IPA_flight.IPA_flight.genParamFile import GenParamFile
 
-        logger.info(f"use_bock: p6 + p7 on the BOCK EKF attitude {bock_version.version_name} "
-                    f"(BOCK ran on photogrammetry {bock_version.metadata.get('photo_version')})")
+        from pils.utils.bock_beam import bock_ekf_to_p5
+
+        logger.info(
+            f"use_bock: p6 + p7 on the BOCK EKF attitude {bock_version.version_name} "
+            f"(BOCK ran on photogrammetry {bock_version.metadata.get('photo_version')})"
+        )
         p5b = bock_ekf_to_p5(bock_version, p5, config.mount_rotation_zyx_deg)
-        p6b = self._ensure_polars(polarization_angle.gen_yaw_pitch_roll_all_telescopes(
-            p5b, GenParamFile.tel_positions_by_name(params, tel_names), tel_names, **config.polarization,
-        ))
+        p6b = self._ensure_polars(
+            polarization_angle.gen_yaw_pitch_roll_all_telescopes(
+                p5b,
+                GenParamFile.tel_positions_by_name(params, tel_names),
+                tel_names,
+                **config.polarization,
+            )
+        )
         # p6 rows = p5b rows per telescope, in order: carry the EKF frame and kind by position
         n_tel = len(tel_names)
         p6b = p6b.with_columns(
@@ -1553,14 +1830,25 @@ class PhotogrammetryAnalysis:
         )
         p7b = self._ensure_polars(beam.project_p6(p6b, Ec=Ec))
         for name, df in (("p5", p5b), ("p6", p6b), ("p7", p7b)):
-            save_intermediate_results(df, str(output_dir / f"dictionary_{name}_bock.ecsv"),
-                                      params["video_code"], params["date"], params["video_name"])
-        logger.info(f"use_bock: {p5b.height} EKF states x {n_tel} telescopes -> dictionary_p7_bock.ecsv")
+            save_intermediate_results(
+                df,
+                str(output_dir / f"dictionary_{name}_bock.ecsv"),
+                params["video_code"],
+                params["date"],
+                params["video_name"],
+            )
+        logger.info(
+            f"use_bock: {p5b.height} EKF states x {n_tel} telescopes -> dictionary_p7_bock.ecsv"
+        )
         if check_results:
             try:
-                plot_beam_projection(p7b, outpath=str(Path(check_results) / "beam_projection_bock.jpg"))
+                plot_beam_projection(
+                    p7b, outpath=str(Path(check_results) / "beam_projection_bock.jpg")
+                )
             except Exception as e:
-                logger.warning(f"BOCK beam projection plot failed: {type(e).__name__}: {e}")
+                logger.warning(
+                    f"BOCK beam projection plot failed: {type(e).__name__}: {e}"
+                )
         return p7b
 
     @staticmethod
@@ -1581,26 +1869,47 @@ class PhotogrammetryAnalysis:
         cols = current_dict.columns
 
         if "x" in cols and "y" in cols:
-            plot_df = current_dict.to_pandas() if hasattr(current_dict, "to_pandas") else current_dict
-            out     = str(plot_dir / f"last_frame_{step_name}.jpg")
+            plot_df = (
+                current_dict.to_pandas()
+                if hasattr(current_dict, "to_pandas")
+                else current_dict
+            )
+            out = str(plot_dir / f"last_frame_{step_name}.jpg")
             if camera.is_image_sequence:
-                draw_results_on_last_frame(plot_df, image_sequence=camera.images, output_path=out)
+                draw_results_on_last_frame(
+                    plot_df, image_sequence=camera.images, output_path=out
+                )
             else:
-                draw_results_on_last_frame(plot_df, video_path=str(camera.path), output_path=out)
+                draw_results_on_last_frame(
+                    plot_df, video_path=str(camera.path), output_path=out
+                )
             plot_targets_coordinates(
                 plot_df,
                 output_path=str(plot_dir / f"targets_coords_{step_name}.jpg"),
             )
 
-        if all(c in cols for c in ["rvec_x", "rvec_y", "rvec_z", "tvec_x", "tvec_y", "tvec_z"]):
+        if all(
+            c in cols
+            for c in ["rvec_x", "rvec_y", "rvec_z", "tvec_x", "tvec_y", "tvec_z"]
+        ):
             plot_attitude(
                 current_dict,
                 rolling_window=4,
                 output_path=str(plot_dir / f"attitude_{step_name}.jpg"),
             )
 
-        if all(c in cols for c in ["drone_E", "drone_N", "drone_U",
-                                    "tvec_E", "tvec_N", "tvec_U", "time"]):
+        if all(
+            c in cols
+            for c in [
+                "drone_E",
+                "drone_N",
+                "drone_U",
+                "tvec_E",
+                "tvec_N",
+                "tvec_U",
+                "time",
+            ]
+        ):
             plot_drone_gps_alignment(
                 current_dict,
                 outpath=str(plot_dir / f"drone_gps_{step_name}.jpg"),
@@ -1610,22 +1919,30 @@ class PhotogrammetryAnalysis:
             # p5: GPS-corrected PnP attitude of the drone, yaw/pitch/roll in NED vs time
             import matplotlib.pyplot as plt
 
-            df = (current_dict.to_pandas() if hasattr(current_dict, "to_pandas") else current_dict).sort_values("time")
+            df = (
+                current_dict.to_pandas()
+                if hasattr(current_dict, "to_pandas")
+                else current_dict
+            ).sort_values("time")
             t0 = df["time"].iloc[0]
             t = df["time"] - t0
-            fig, axes = plt.subplots(3, 1, figsize=(12, 8), sharex=True, constrained_layout=True)
-            for ax, name in zip(axes, ["yaw", "pitch", "roll"]):
+            fig, axes = plt.subplots(
+                3, 1, figsize=(12, 8), sharex=True, constrained_layout=True
+            )
+            for ax, name in zip(axes, ["yaw", "pitch", "roll"], strict=False):
                 ax.plot(t, df[f"{name}[deg]"], ".", ms=2, lw=0)
                 ax.set_ylabel(f"{name} [deg]")
                 ax.grid(alpha=0.3)
             axes[-1].set_xlabel(
-                f"time - {datetime.datetime.fromtimestamp(t0, datetime.timezone.utc):%Y-%m-%d %H:%M:%S} UTC [s]"
+                f"time - {datetime.datetime.fromtimestamp(t0, datetime.UTC):%Y-%m-%d %H:%M:%S} UTC [s]"
             )
             fig.suptitle(f"drone attitude (NED), {step_name}")
             fig.savefig(plot_dir / f"attitude_ned_{step_name}.jpg", dpi=120)
             plt.close(fig)
 
-        if all(c in cols for c in ["tel_name", "time", "az", "el", "yaw", "pitch", "roll"]):
+        if all(
+            c in cols for c in ["tel_name", "time", "az", "el", "yaw", "pitch", "roll"]
+        ):
             plot_telescope_pointing(
                 current_dict,
                 outpath=str(plot_dir / f"telescope_pointing_{step_name}.jpg"),
@@ -1637,7 +1954,17 @@ class PhotogrammetryAnalysis:
                 outpath=str(plot_dir / f"telescope_attitude_{step_name}.jpg"),
             )
 
-        if all(c in cols for c in ["tel_name", "time", "roll", "roll_beam", "theta_beam", "gain_beam_db"]):
+        if all(
+            c in cols
+            for c in [
+                "tel_name",
+                "time",
+                "roll",
+                "roll_beam",
+                "theta_beam",
+                "gain_beam_db",
+            ]
+        ):
             plot_beam_projection(
                 current_dict,
                 outpath=str(plot_dir / f"beam_projection_{step_name}.jpg"),
@@ -1680,11 +2007,18 @@ class PhotogrammetryAnalysis:
 
         with h5py.File(self._legacy_hdf5_path, "r") as f:
             if version_name not in f:
-                raise KeyError(f"Version '{version_name}' not found in {self._legacy_hdf5_path}")
+                raise KeyError(
+                    f"Version '{version_name}' not found in {self._legacy_hdf5_path}"
+                )
             group = f[version_name]
-            data = pl.read_parquet(io.BytesIO(group["photogrammetry_data"][()].tobytes()))
-            beam_bock = (pl.read_parquet(io.BytesIO(group["beam_bock"][()].tobytes()))
-                         if "beam_bock" in group else None)
+            data = pl.read_parquet(
+                io.BytesIO(group["photogrammetry_data"][()].tobytes())
+            )
+            beam_bock = (
+                pl.read_parquet(io.BytesIO(group["beam_bock"][()].tobytes()))
+                if "beam_bock" in group
+                else None
+            )
             metadata = json.loads(group.attrs["metadata"])
         return PhotogrammetryVersion(version_name, data, metadata, beam_bock)
 
@@ -1706,12 +2040,18 @@ class PhotogrammetryAnalysis:
             )
         if version_name in self._legacy_versions():
             return self._load_legacy_version(version_name)
-        raise KeyError(f"Version '{version_name}' not found in {self.photogrammetry_dir}")
+        raise KeyError(
+            f"Version '{version_name}' not found in {self.photogrammetry_dir}"
+        )
 
     def list_versions(self) -> list[str]:
-        """Saved versions, oldest first (parquet revisions and earlier HDF5 ones)."""
-        return sorted(set(store.list_versions(self.photogrammetry_dir)) | set(self._legacy_versions()))
+        """Return the saved versions, oldest first (parquet revisions and earlier HDF5 ones)."""
+        return sorted(
+            set(store.list_versions(self.photogrammetry_dir))
+            | set(self._legacy_versions())
+        )
 
     def get_latest_version(self) -> PhotogrammetryVersion | None:
+        """Return the latest version, or None if there is none."""
         versions = self.list_versions()
         return self.load_version(versions[-1]) if versions else None

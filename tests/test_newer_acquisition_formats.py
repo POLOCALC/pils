@@ -31,7 +31,9 @@ def rome_timezone():
 
 def test_parse_log_datetime_with_dashes():
     line = "2026-11-28 18:06:34.394 [INFO] Sensor ZED-F9P started"
-    assert parse_log_datetime(line) == datetime.datetime(2026, 11, 28, 18, 6, 34, 394000)
+    assert parse_log_datetime(line) == datetime.datetime(
+        2026, 11, 28, 18, 6, 34, 394000
+    )
 
 
 def test_read_log_time_with_dashes(tmp_path):
@@ -42,7 +44,9 @@ def test_read_log_time_with_dashes(tmp_path):
     assert date == datetime.date(2026, 11, 28)
 
 
-def test_alvium_earlier_log_is_utc_whatever_the_local_time_zone(tmp_path, rome_timezone):
+def test_alvium_earlier_log_is_utc_whatever_the_local_time_zone(
+    tmp_path, rome_timezone
+):
     log = tmp_path / "alvium.log"
     log.write_text(
         "[2025-06-12 10:00:00.123 - INFO] /data/frame_7.raw captured.\n"
@@ -91,8 +95,12 @@ def test_imu_files_in_an_inertial_subfolder(tmp_path):
     sub = tmp_path / "Inertial_20261128_180634.bin"
     sub.mkdir()
     t0 = 1_764_352_800_000_000
-    _write_bin(sub / "barometer.bin", [(t0 + i * 10_000, 1000.0 + i, 20.0) for i in range(5)])
-    _write_bin(sub / "accelerometer.bin", [(t0 + i * 10_000, 0.0, 0.0, 1.0) for i in range(5)])
+    _write_bin(
+        sub / "barometer.bin", [(t0 + i * 10_000, 1000.0 + i, 20.0) for i in range(5)]
+    )
+    _write_bin(
+        sub / "accelerometer.bin", [(t0 + i * 10_000, 0.0, 0.0, 1.0) for i in range(5)]
+    )
     (tmp_path / "._barometer.bin").write_bytes(b"\x00\x05")  # macOS resource fork
 
     imu = IMU(tmp_path)
@@ -105,9 +113,16 @@ def test_imu_files_in_an_inertial_subfolder(tmp_path):
 
 def test_imu_accelerometer_and_gyroscope_from_the_imx5_csv(tmp_path):
     t0 = 1_764_352_800_000_000_000
-    lines = ["timestamp_ns,acc_X_m_s2,acc_Y_m_s2,acc_Z_m_s2,pqr_P_rad_s,pqr_Q_rad_s,pqr_R_rad_s"]
-    lines += [f"{t0 + i * 2_000_000},0.0,0.0,{-STANDARD_GRAVITY},0.1,0.2,0.3" for i in range(4)]
-    (tmp_path / "IMX5-Sensors_20261128_180634_imu.csv").write_text("\n".join(lines) + "\n")
+    lines = [
+        "timestamp_ns,acc_X_m_s2,acc_Y_m_s2,acc_Z_m_s2,pqr_P_rad_s,pqr_Q_rad_s,pqr_R_rad_s"
+    ]
+    lines += [
+        f"{t0 + i * 2_000_000},0.0,0.0,{-STANDARD_GRAVITY},0.1,0.2,0.3"
+        for i in range(4)
+    ]
+    (tmp_path / "IMX5-Sensors_20261128_180634_imu.csv").write_text(
+        "\n".join(lines) + "\n"
+    )
     (tmp_path / "accelerometer.bin").write_text("")  # empty in those acquisitions
     (tmp_path / "gyroscope.bin").write_text("")
 

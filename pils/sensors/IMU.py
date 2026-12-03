@@ -178,18 +178,22 @@ class IMUSensor:
         """
         columns = IMX5_COLUMNS[self.type]
         assert self.path is not None
-        data = pl.read_csv(self.path).select(
-            (pl.col("timestamp_ns") / 1e9).alias("timestamp"),
-            (pl.col("timestamp_ns") // 1000).alias("timestamp_us"),
-            *(
-                (pl.col(src).cast(pl.Float64) * scale).alias(dst)
-                for src, (dst, scale) in columns.items()
-            ),
-            pl.from_epoch(pl.col("timestamp_ns"), time_unit="ns")
-            .dt.cast_time_unit("us")
-            .dt.replace_time_zone("UTC")
-            .alias("datetime"),
-        ).drop_nulls()
+        data = (
+            pl.read_csv(self.path)
+            .select(
+                (pl.col("timestamp_ns") / 1e9).alias("timestamp"),
+                (pl.col("timestamp_ns") // 1000).alias("timestamp_us"),
+                *(
+                    (pl.col(src).cast(pl.Float64) * scale).alias(dst)
+                    for src, (dst, scale) in columns.items()
+                ),
+                pl.from_epoch(pl.col("timestamp_ns"), time_unit="ns")
+                .dt.cast_time_unit("us")
+                .dt.replace_time_zone("UTC")
+                .alias("datetime"),
+            )
+            .drop_nulls()
+        )
         self.data = data if not data.is_empty() else None
 
 
@@ -229,7 +233,9 @@ class IMU:
         dirpath = Path(dirpath)
         imx5_path = _find_imx5(dirpath)
         if all(_find_file(dirpath, kind) is None for kind in SENSOR_FILES):
-            subdirs = [p for p in _visible(dirpath.glob("Inertial_*.bin")) if p.is_dir()]
+            subdirs = [
+                p for p in _visible(dirpath.glob("Inertial_*.bin")) if p.is_dir()
+            ]
             if subdirs:
                 dirpath = subdirs[0]
         self.dirpath = dirpath
@@ -239,7 +245,9 @@ class IMU:
         self.accelerometer = IMUSensor(
             imx5_path or _find_file(self.dirpath, "accelero"), "accelero"
         )
-        self.gyroscope = IMUSensor(imx5_path or _find_file(self.dirpath, "gyro"), "gyro")
+        self.gyroscope = IMUSensor(
+            imx5_path or _find_file(self.dirpath, "gyro"), "gyro"
+        )
         self.magnetometer = IMUSensor(_find_file(self.dirpath, "magneto"), "magneto")
 
     def load_all(self) -> None:

@@ -1,24 +1,21 @@
 """Payload camera: video, photos and their time stamps."""
 
 import logging
-import os
-import glob
-from pathlib import Path
-from queue import Queue, Full, Empty
-from threading import Event, Thread
-from types import SimpleNamespace
 import multiprocessing as mp
-from datetime import datetime, timezone
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+from queue import Empty, Full, Queue
+from threading import Event, Thread
 
 import cv2
 import numpy as np
-import polars as pl
 import pandas as pd
-
+import polars as pl
+import telemetry_parser
 from ahrs import Quaternion
 from ahrs.common.orientation import acc2q
 from ahrs.filters import Madgwick
-import telemetry_parser
 
 from pils.utils.tools import read_alvium_log_time, read_log_time
 
@@ -34,13 +31,16 @@ def normalize_camera_model(camera_model: str | None) -> str | None:
         return None
     model = str(camera_model).strip().lower().removesuffix("_camera")
     if model not in CAMERA_MODELS:
-        raise ValueError(f"Unknown camera model {camera_model!r}: one of {CAMERA_MODELS}")
+        raise ValueError(
+            f"Unknown camera model {camera_model!r}: one of {CAMERA_MODELS}"
+        )
     return model
 
 
 # ---------------------------------------------------------------------------
 # Camera
 # ---------------------------------------------------------------------------
+
 
 class Camera:
     """Camera sensor for video files and image sequences.
@@ -79,8 +79,11 @@ class Camera:
         self.use_photogrammetry = use_photogrammetry
         self.camera_model = normalize_camera_model(camera_model)
         # Alvium png folder; None = <flight>/proc/images (default layout)
-        self.images_dir = (Path(images_dir) if images_dir is not None
-                           else self.path.parent.parent / "proc" / "images")
+        self.images_dir = (
+            Path(images_dir)
+            if images_dir is not None
+            else self.path.parent.parent / "proc" / "images"
+        )
 
         self.capture = None
         self.fps: float | None = None
@@ -137,10 +140,12 @@ class Camera:
             camera_data, camera_model = self._load_photogrammetry_data()
         else:
             video_files = [p for p in self.path.iterdir() if p.suffix.lower() == ".mp4"]
-            alvium_raw  = self._alvium_raw_files()
+            alvium_raw = self._alvium_raw_files()
 
             if self.camera_model == "sony" and not video_files:
-                raise FileNotFoundError(f"camera_model='sony' but there is no .mp4 in {self.path}")
+                raise FileNotFoundError(
+                    f"camera_model='sony' but there is no .mp4 in {self.path}"
+                )
             if self.camera_model is None and video_files and alvium_raw:
                 logger.warning(
                     f"{self.path} has both a Sony video and {len(alvium_raw)} Alvium frames -- "
@@ -151,7 +156,7 @@ class Camera:
                 camera_data, camera_model = self._load_sony_camera_data(video_files)
             else:
                 # Alvium: log in self.path, images in self.images_dir (default ../../proc/images/)
-                log_files  = self._log_files(self.path)
+                log_files = self._log_files(self.path)
                 images_dir = self.images_dir
                 image_files = self._image_files(images_dir)
 
@@ -159,13 +164,19 @@ class Camera:
                     camera_data, camera_model = self._load_alvium_camera_data()
                 elif log_files:
                     # Log present but no images — raise clearly
-                    hint = (f" -- convert the {len(alvium_raw)} frame_*.raw first "
-                            "(pils.analyze.photogrammetry.load_flight_camera does it)" if alvium_raw else "")
+                    hint = (
+                        f" -- convert the {len(alvium_raw)} frame_*.raw first "
+                        "(pils.analyze.photogrammetry.load_flight_camera does it)"
+                        if alvium_raw
+                        else ""
+                    )
                     raise FileNotFoundError(
                         f"Alvium log found in {self.path} but no images in {images_dir}{hint}"
                     )
                 elif self.camera_model == "alvium":
-                    raise FileNotFoundError(f"camera_model='alvium' but there is no Alvium log in {self.path}")
+                    raise FileNotFoundError(
+                        f"camera_model='alvium' but there is no Alvium log in {self.path}"
+                    )
                 else:
                     raise FileNotFoundError(
                         f"No recognised camera data found in {self.path}. "
@@ -178,8 +189,11 @@ class Camera:
     def _image_files(images_dir: Path) -> list[Path]:
         if not images_dir.exists():
             return []
-        return [p for p in images_dir.iterdir()
-                if p.suffix.lower() in IMAGE_EXTENSIONS and not p.name.startswith(".")]
+        return [
+            p
+            for p in images_dir.iterdir()
+            if p.suffix.lower() in IMAGE_EXTENSIONS and not p.name.startswith(".")
+        ]
 
     @staticmethod
     def _log_files(directory: Path) -> list[Path]:
@@ -189,16 +203,19 @@ class Camera:
         companions like ``._frame_timestamps.log``; picking one of those instead
         of the real log silently yields 0 frames.
         """
-        return sorted(p for p in directory.glob("*.[Ll][Oo][Gg]") if not p.name.startswith("."))
+        return sorted(
+            p for p in directory.glob("*.[Ll][Oo][Gg]") if not p.name.startswith(".")
+        )
 
     def _alvium_raw_files(self) -> list[Path]:
-        """Alvium frames as recorded: ``frame_*.raw`` next to the acquisition log (old layout) or
-        ``RAW/*_photo_*.raw`` (new layout, from 2026-11)."""
-        paths = list(self.path.glob("frame_*.raw")) + list((self.path / "RAW").glob("*_photo_*.raw"))
+        """Alvium frames as recorded.
+
+        ``frame_*.raw`` next to the acquisition log (old layout) or ``RAW/*_photo_*.raw`` (new layout, from 2026-11).
+        """
+        paths = list(self.path.glob("frame_*.raw")) + list(
+            (self.path / "RAW").glob("*_photo_*.raw")
+        )
         return [p for p in paths if not p.name.startswith(".")]
-
-
-
 
     # ------------------------------------------------------------------
     # Private loaders
@@ -255,7 +272,9 @@ class Camera:
 
     #     return camera_data, "sony"
 
-    def _load_sony_camera_data(self, video_files: list[Path]) -> tuple[pl.DataFrame, str]:
+    def _load_sony_camera_data(
+        self, video_files: list[Path]
+    ) -> tuple[pl.DataFrame, str]:
         log_file = self._log_files(self.path.parent)
         if not log_file:
             raise FileNotFoundError(
@@ -270,7 +289,7 @@ class Camera:
         video_path = str(video_files[0])
         self.capture = cv2.VideoCapture(video_path)
         if not self.capture.isOpened():
-            raise IOError(f"Cannot open video {video_path}")
+            raise OSError(f"Cannot open video {video_path}")
 
         fps = self.capture.get(cv2.CAP_PROP_FPS)
         self.fps = fps if fps > 0 else None
@@ -293,7 +312,9 @@ class Camera:
 
         if time_start is not None and len(camera_data) > 0:
             camera_data = camera_data.with_columns(
-                (pl.col("timestamp_ms") / 1000.0 + time_start.timestamp()).alias("timestamp")
+                (pl.col("timestamp_ms") / 1000.0 + time_start.timestamp()).alias(
+                    "timestamp"
+                )
             )
 
         return camera_data, "sony"
@@ -318,7 +339,9 @@ class Camera:
     def _load_alvium_camera_data(self) -> tuple[pl.DataFrame, str]:
         log_file = self._log_files(self.path)
         if not log_file:
-            raise FileNotFoundError(f"No log file found for Alvium camera in {self.path}")
+            raise FileNotFoundError(
+                f"No log file found for Alvium camera in {self.path}"
+            )
 
         self.logpath = log_file[0]
 
@@ -345,11 +368,13 @@ class Camera:
         if camera_data.height > 0:
             # naive UTC, like the tstart from _read_alvium_tstart
             self.tstart = datetime.fromtimestamp(
-                camera_data["timestamp"].min(), tz=timezone.utc
+                camera_data["timestamp"].min(), tz=UTC
             ).replace(tzinfo=None)
             logger.info(f"Alvium tstart: {self.tstart}")
         else:
-            logger.warning(f"No frame lines (old or new format) found in {self.logpath}")
+            logger.warning(
+                f"No frame lines (old or new format) found in {self.logpath}"
+            )
             self.tstart = None
 
         self.fps = self._estimate_fps_from_log(camera_data)
@@ -374,29 +399,28 @@ class Camera:
 
         return 1.0 / dt
 
-
-
-
-
-
     def _read_alvium_tstart(self) -> None:
-        """Parse tstart from Alvium log format: [2025-12-11 13:54:16.011 - INFO]"""
+        """Parse tstart from Alvium log format: [2025-12-11 13:54:16.011 - INFO]."""
         import re
+
         pattern = re.compile(r"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+) - INFO\]")
-        
+
         try:
-            with open(self.logpath, "r", encoding="utf-8", errors="replace") as f:
+            with open(self.logpath, encoding="utf-8", errors="replace") as f:
                 for line in f:
                     if "Started image acquisition." in line:
                         match = pattern.search(line)
                         if match:
                             from datetime import datetime
+
                             self.tstart = datetime.strptime(
                                 match.group(1), "%Y-%m-%d %H:%M:%S.%f"
                             )
                             logger.info(f"Alvium tstart: {self.tstart}")
                             return
-            logger.warning("Keyphrase 'Started image acquisition.' not found in Alvium log.")
+            logger.warning(
+                "Keyphrase 'Started image acquisition.' not found in Alvium log."
+            )
             self.tstart = None
         except Exception as e:
             logger.warning(f"Could not read Alvium tstart from log: {e}")
@@ -406,13 +430,12 @@ class Camera:
         if logpath is None or not Path(logpath).is_file():
             return None
         try:
-            df = pd.read_csv(str(logpath), sep=None, engine="python",
-                             encoding_errors="replace")
+            df = pd.read_csv(
+                str(logpath), sep=None, engine="python", encoding_errors="replace"
+            )
             first_col = df.columns[0]
             try:
-                df[first_col] = pd.to_datetime(
-                    df[first_col], format="mixed", utc=True
-                )
+                df[first_col] = pd.to_datetime(df[first_col], format="mixed", utc=True)
             except Exception:
                 try:
                     df[first_col] = pd.to_datetime(
@@ -424,7 +447,6 @@ class Camera:
         except Exception as e:
             logger.warning(f"Failed parsing Alvium log: {e}")
             return None
-
 
     # def _parse_alvium_log(self, logpath: Path) -> pl.DataFrame | None:
     #     if logpath is None or not Path(logpath).is_file():
@@ -510,13 +532,12 @@ class Camera:
         Data is exchanged via a temporary .npy file instead of mp.Queue
         to avoid pickling 100k dicts across the process boundary.
         """
-        import time
         import tempfile
-        import os
+        import time
 
         def _worker(video_path: str, result_path: str, queue):
             try:
-                parser   = telemetry_parser.Parser(video_path)
+                parser = telemetry_parser.Parser(video_path)
                 imu_data = parser.normalized_imu()
 
                 rows = []
@@ -526,11 +547,17 @@ class Camera:
                     if len(gyro) != 3 or len(accl) != 3:
                         continue
                     try:
-                        rows.append([
-                            float(entry["timestamp_ms"]),
-                            float(gyro[0]), float(gyro[1]), float(gyro[2]),
-                            float(accl[0]), float(accl[1]), float(accl[2]),
-                        ])
+                        rows.append(
+                            [
+                                float(entry["timestamp_ms"]),
+                                float(gyro[0]),
+                                float(gyro[1]),
+                                float(gyro[2]),
+                                float(accl[0]),
+                                float(accl[1]),
+                                float(accl[2]),
+                            ]
+                        )
                     except Exception:
                         continue
 
@@ -549,7 +576,7 @@ class Camera:
         # File size based timeout
         # ------------------------------------------------------------------
         file_size_mb = Path(path).stat().st_size / 1_048_576
-        timeout_s    = max(60, file_size_mb * 0.5)
+        timeout_s = max(60, file_size_mb * 0.5)
         logger.info(
             f"Parsing telemetry from {path} "
             f"({file_size_mb:.1f} MB, timeout={timeout_s:.0f}s)"
@@ -559,8 +586,8 @@ class Camera:
         # Run parser in isolated subprocess
         # ------------------------------------------------------------------
         tmp_path = tempfile.mktemp(suffix=".npy")
-        queue    = mp.Queue()
-        proc     = mp.Process(target=_worker, args=(path, tmp_path, queue))
+        queue = mp.Queue()
+        proc = mp.Process(target=_worker, args=(path, tmp_path, queue))
         proc.start()
 
         # ------------------------------------------------------------------
@@ -574,8 +601,7 @@ class Camera:
                     proc.terminate()
                     proc.join()
                     raise RuntimeError(
-                        f"telemetry-parser timed out after {timeout_s:.0f}s "
-                        f"on {path}"
+                        f"telemetry-parser timed out after {timeout_s:.0f}s on {path}"
                     )
                 print(
                     f"   ⏳ telemetry_parser running... "
@@ -589,8 +615,7 @@ class Camera:
             # ------------------------------------------------------------------
             if proc.exitcode != 0:
                 raise RuntimeError(
-                    f"telemetry-parser crashed (exitcode={proc.exitcode}) "
-                    f"on {path}"
+                    f"telemetry-parser crashed (exitcode={proc.exitcode}) on {path}"
                 )
 
             # ------------------------------------------------------------------
@@ -598,10 +623,10 @@ class Camera:
             # ------------------------------------------------------------------
             try:
                 status, payload = queue.get(timeout=10)
-            except Exception:
+            except Exception as err:
                 raise RuntimeError(
                     f"telemetry-parser finished but returned no status for {path}"
-                )
+                ) from err
 
             if status == "err":
                 raise RuntimeError(
@@ -630,17 +655,19 @@ class Camera:
         # Build dataframe
         # columns: timestamp_ms, gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z
         # ------------------------------------------------------------------
-        df = pl.DataFrame({
-            "timestamp_ms": arr[:, 0],
-            "gyro_x":       arr[:, 1],
-            "gyro_y":       arr[:, 2],
-            "gyro_z":       arr[:, 3],
-            "accel_x":      arr[:, 4],
-            "accel_y":      arr[:, 5],
-            "accel_z":      arr[:, 6],
-        })
+        df = pl.DataFrame(
+            {
+                "timestamp_ms": arr[:, 0],
+                "gyro_x": arr[:, 1],
+                "gyro_y": arr[:, 2],
+                "gyro_z": arr[:, 3],
+                "accel_x": arr[:, 4],
+                "accel_y": arr[:, 5],
+                "accel_z": arr[:, 6],
+            }
+        )
 
-        gyro_data  = arr[:, 1:4]
+        gyro_data = arr[:, 1:4]
         accel_data = arr[:, 4:7]
         timestamps = arr[:, 0] / 1000.0
 
@@ -658,7 +685,7 @@ class Camera:
         if np.any(dts <= 0):
             raise ValueError(f"Non-monotonic timestamps in {path}")
 
-        dt        = float(np.mean(dts))
+        dt = float(np.mean(dts))
         frequency = 1.0 / dt
 
         if not np.isfinite(frequency) or frequency <= 0:
@@ -680,10 +707,10 @@ class Camera:
         # ------------------------------------------------------------------
         # Orientation estimation (Madgwick)
         # ------------------------------------------------------------------
-        madgwick    = Madgwick(frequency=frequency)
+        madgwick = Madgwick(frequency=frequency)
         num_samples = len(df)
-        Q           = np.zeros((num_samples, 4), dtype=np.float64)
-        Q[0]        = acc2q(first_acc)
+        Q = np.zeros((num_samples, 4), dtype=np.float64)
+        Q[0] = acc2q(first_acc)
 
         for t in range(1, num_samples):
             try:
@@ -704,15 +731,17 @@ class Camera:
         # ------------------------------------------------------------------
         # Final dataframe
         # ------------------------------------------------------------------
-        df = df.with_columns([
-            pl.Series("roll",  euler_angles[:, 0]),
-            pl.Series("pitch", euler_angles[:, 1]),
-            pl.Series("yaw",   euler_angles[:, 2]),
-            pl.Series("qw",    Q[:, 0]),
-            pl.Series("qx",    Q[:, 1]),
-            pl.Series("qy",    Q[:, 2]),
-            pl.Series("qz",    Q[:, 3]),
-        ])
+        df = df.with_columns(
+            [
+                pl.Series("roll", euler_angles[:, 0]),
+                pl.Series("pitch", euler_angles[:, 1]),
+                pl.Series("yaw", euler_angles[:, 2]),
+                pl.Series("qw", Q[:, 0]),
+                pl.Series("qx", Q[:, 1]),
+                pl.Series("qy", Q[:, 2]),
+                pl.Series("qz", Q[:, 3]),
+            ]
+        )
 
         return df
 
@@ -732,8 +761,10 @@ class Camera:
             frame_idx += 1
 
     def _enqueue(self, item) -> bool:
-        """Put ``item`` on ``frame_queue``, polling ``self.stopped`` so a full
-        queue doesn't block the reader thread forever after ``release()``."""
+        """Put ``item`` on ``frame_queue``, polling ``self.stopped``.
+
+        So a full queue doesn't block the reader thread forever after ``release()``.
+        """
         while not self.stopped:
             try:
                 self.frame_queue.put(item, timeout=0.1)
@@ -765,6 +796,7 @@ class Camera:
     # ------------------------------------------------------------------
 
     def get_frame(self, frame_number: int) -> np.ndarray:
+        """Return frame ``frame_number`` (image sequences only)."""
         if not self.is_image_sequence:
             raise RuntimeError("Random access is disabled for videos (streaming mode).")
         if frame_number < 0 or frame_number >= len(self.images):
@@ -776,6 +808,7 @@ class Camera:
     # ------------------------------------------------------------------
 
     def get_timestamp(self, frame_number: int):
+        """Return the timestamp of frame ``frame_number`` (videos only, else None)."""
         if not self.is_image_sequence:
             if self.tstart is None or self.fps is None:
                 return None
@@ -793,6 +826,7 @@ class Camera:
         color: str = "rgb",
         save_path: str | None = None,
     ) -> None:
+        """Show ``frame`` (or frame ``frame_number``) in the colour space ``color``."""
         import matplotlib.pyplot as plt
 
         if frame is None:
@@ -801,8 +835,8 @@ class Camera:
             frame = self.get_frame(frame_number)
 
         converters = {
-            "rgb":  cv2.COLOR_BGR2RGB,
-            "hsv":  cv2.COLOR_BGR2HSV,
+            "rgb": cv2.COLOR_BGR2RGB,
+            "hsv": cv2.COLOR_BGR2HSV,
             "gray": cv2.COLOR_BGR2GRAY,
         }
         if color in converters:
@@ -815,7 +849,9 @@ class Camera:
         plt.figure()
         plt.imshow(img, cmap="gray" if color == "gray" else None)
         ts = self.get_timestamp(frame_number) if frame_number is not None else "unknown"
-        plt.title(f"Frame {frame_number if frame_number is not None else 'streamed'} — {ts}")
+        plt.title(
+            f"Frame {frame_number if frame_number is not None else 'streamed'} — {ts}"
+        )
         plt.axis("off")
 
         if save_path:
@@ -829,6 +865,7 @@ class Camera:
 
     @property
     def stopped(self) -> bool:
+        """Whether the reader thread(s) have been told to stop."""
         return self._stop_event.is_set()
 
     @stopped.setter
@@ -839,8 +876,10 @@ class Camera:
             self._stop_event.clear()
 
     def release(self) -> None:
-        """Stop the reader thread(s) (also those of shallow copies), free the
-        buffered frames and close the video."""
+        """Stop the reader thread(s) (also those of shallow copies).
+
+        Free the buffered frames and close the video.
+        """
         self._stop_event.set()
         for thread in self._reader_threads:
             if thread.is_alive():
@@ -858,9 +897,14 @@ class Camera:
     # Photogrammetry: moved to pils.analyze.photogrammetry
     # ------------------------------------------------------------------
 
-    def run_photogrammetry(self, csv_file, config, flight, output_dir=None, **kwargs) -> pl.DataFrame:
-        """Deprecated: use ``PhotogrammetryAnalysis(flight).run_analysis(...)``
-        (pils.analyze.photogrammetry). Returns the merged result DataFrame, as before."""
+    def run_photogrammetry(
+        self, csv_file, config, flight, output_dir=None, **kwargs
+    ) -> pl.DataFrame:
+        """Run the photogrammetry (deprecated).
+
+        Use ``PhotogrammetryAnalysis(flight).run_analysis(...)``
+        (pils.analyze.photogrammetry) instead. Returns the merged result DataFrame, as before.
+        """
         import warnings
 
         from pils.analyze.photogrammetry import PhotogrammetryAnalysis
@@ -877,7 +921,8 @@ class Camera:
         return version.photogrammetry_data
 
     def __repr__(self) -> str:
-        mode  = "image_sequence" if self.is_image_sequence else "video"
+        """Return a short description of the camera."""
+        mode = "image_sequence" if self.is_image_sequence else "video"
         model = self.data[1] if self.data is not None else "not loaded"
         return f"Camera(path={self.path}, mode={mode}, model={model})"
 
