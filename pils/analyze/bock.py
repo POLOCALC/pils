@@ -50,16 +50,34 @@ logger = logging.getLogger(__name__)
 # canonical name -> accepted photogrammetry column names (first present wins); the IPA_flight output and
 # the PHOTOGRAMMETRY_RESULTS output name a few columns differently (time vs time_x, drone_E vs drone_E_x)
 PHOTO_COLUMNS = {
-    "frame": ["frame"], "target_id": ["target_id"], "x": ["x"], "y": ["y"],
-    "target_E": ["target_E"], "target_N": ["target_N"], "target_U": ["target_U"],
-    "t":     ["time", "time_x", "time_y"],
+    "frame": ["frame"],
+    "target_id": ["target_id"],
+    "x": ["x"],
+    "y": ["y"],
+    "target_E": ["target_E"],
+    "target_N": ["target_N"],
+    "target_U": ["target_U"],
+    "t": ["time", "time_x", "time_y"],
     "cam_E": ["drone_E", "drone_E_x", "drone_E_y"],
     "cam_N": ["drone_N", "drone_N_x", "drone_N_y"],
     "cam_U": ["drone_U", "drone_U_x", "drone_U_y"],
-    "rvec_x": ["rvec_x_corr"], "rvec_y": ["rvec_y_corr"], "rvec_z": ["rvec_z_corr"],
-    "pnp_E": ["tvec_E"], "pnp_N": ["tvec_N"], "pnp_U": ["tvec_U"],
+    "rvec_x": ["rvec_x_corr"],
+    "rvec_y": ["rvec_y_corr"],
+    "rvec_z": ["rvec_z_corr"],
+    "pnp_E": ["tvec_E"],
+    "pnp_N": ["tvec_N"],
+    "pnp_U": ["tvec_U"],
 }
-RAW_PNP_COLUMNS = ["frame", "target_id", "rvec_x", "rvec_y", "rvec_z", "tvec_x", "tvec_y", "tvec_z"]
+RAW_PNP_COLUMNS = [
+    "frame",
+    "target_id",
+    "rvec_x",
+    "rvec_y",
+    "rvec_z",
+    "tvec_x",
+    "tvec_y",
+    "tvec_z",
+]
 
 
 @dataclass
@@ -109,7 +127,9 @@ class BOCKAnalysis:
 
         flight_path = Path(flight.flight_path)
         if not flight_path.exists() or not flight_path.is_dir():
-            raise ValueError(f"flight_path must be an existing directory. Got: {flight_path}")
+            raise ValueError(
+                f"flight_path must be an existing directory. Got: {flight_path}"
+            )
 
         self.flight = flight
         self.flight_path = flight_path
@@ -129,7 +149,7 @@ class BOCKAnalysis:
         bad_target_frames: dict[int, tuple[int, int]] | None = None,
         max_seconds: float | None = None,
     ) -> SimpleNamespace:
-        """Inputs of BOCK from this flight.
+        """Return the inputs of BOCK from this flight.
 
         Parameters
         ----------
@@ -163,22 +183,36 @@ class BOCKAnalysis:
             bad |= (photo["target_id"] == tid) & photo["frame"].between(f0, f1)
         photo = photo[~bad].reset_index(drop=True)
         if max_seconds is not None:
-            photo = photo[photo["t"] <= photo["t"].min() + max_seconds].reset_index(drop=True)
-        logger.info(f"Photo: {photo.frame.nunique()} frames, {len(photo)} target detections")
+            photo = photo[photo["t"] <= photo["t"].min() + max_seconds].reset_index(
+                drop=True
+            )
+        logger.info(
+            f"Photo: {photo.frame.nunique()} frames, {len(photo)} target detections"
+        )
 
         missing = [c for c in RAW_PNP_COLUMNS if c not in data.columns]
-        raw_pnp = (None if missing else
-                   data[RAW_PNP_COLUMNS].dropna().drop_duplicates(["frame", "target_id"]).reset_index(drop=True))
+        raw_pnp = (
+            None
+            if missing
+            else data[RAW_PNP_COLUMNS]
+            .dropna()
+            .drop_duplicates(["frame", "target_id"])
+            .reset_index(drop=True)
+        )
 
         camera = camera or self._camera_of(photo_version)
         if camera is None:
-            raise ValueError("Camera of the photogrammetry version unknown: pass camera='sony' / 'alvium'.")
+            raise ValueError(
+                "Camera of the photogrammetry version unknown: pass camera='sony' / 'alvium'."
+            )
         return SimpleNamespace(
             camera=camera,
             imu=self._imu_df(),
             photo=photo,
             raw_pnp=raw_pnp,
-            intrinsics={k: float(v) for k, v in self._intrinsics(photo_version).items()},
+            intrinsics={
+                k: float(v) for k, v in self._intrinsics(photo_version).items()
+            },
             mount_rotation_zyx_deg=self._mount_rotation(photo_version),
             photo_version=photo_version,
         )
@@ -202,8 +236,15 @@ class BOCKAnalysis:
             raise ValueError("No IMX5 raw IMU (aux/sensors/*_imu.csv) for this flight.")
 
         # IMX5 CSV names, snake_case in the pils schema (acc_X_m_s2 -> acc_x_m_s2)
-        names = {"t": "timestamp_ns", "gx": "pqr_P_rad_s", "gy": "pqr_Q_rad_s", "gz": "pqr_R_rad_s",
-                 "ax": "acc_X_m_s2", "ay": "acc_Y_m_s2", "az": "acc_Z_m_s2"}
+        names = {
+            "t": "timestamp_ns",
+            "gx": "pqr_P_rad_s",
+            "gy": "pqr_Q_rad_s",
+            "gz": "pqr_R_rad_s",
+            "ax": "acc_X_m_s2",
+            "ay": "acc_Y_m_s2",
+            "az": "acc_Z_m_s2",
+        }
         names = {k: (v if v in table.columns else v.lower()) for k, v in names.items()}
         cols = list(names.values())
         # a truncated last line can leave string columns -> cast non-strict, drop non-finite
@@ -212,13 +253,24 @@ class BOCKAnalysis:
         ).drop_nulls()
         raw = raw.filter(
             pl.all_horizontal([pl.col(c).is_finite() for c in cols])
-            & (pl.col(names["t"]) > 1.5e18)            # corrupted timestamps (before 2017)
+            & (pl.col(names["t"]) > 1.5e18)  # corrupted timestamps (before 2017)
         )
-        imu = pd.DataFrame({
-            "t": raw[names["t"]].to_numpy() / 1e9,
-            **{k: raw[names[k]].to_numpy() for k in ("gx", "gy", "gz", "ax", "ay", "az")},
-        }).sort_values("t").reset_index(drop=True)
-        logger.info(f"IMU: {len(imu)} samples, t = {imu.t.min():.3f} - {imu.t.max():.3f}")
+        imu = (
+            pd.DataFrame(
+                {
+                    "t": raw[names["t"]].to_numpy() / 1e9,
+                    **{
+                        k: raw[names[k]].to_numpy()
+                        for k in ("gx", "gy", "gz", "ax", "ay", "az")
+                    },
+                }
+            )
+            .sort_values("t")
+            .reset_index(drop=True)
+        )
+        logger.info(
+            f"IMU: {len(imu)} samples, t = {imu.t.min():.3f} - {imu.t.max():.3f}"
+        )
         return imu
 
     @staticmethod
@@ -228,25 +280,33 @@ class BOCKAnalysis:
         for k, cands in PHOTO_COLUMNS.items():
             src = next((c for c in cands if c in data.columns), None)
             if src is None:
-                raise ValueError(f"Photogrammetry result has none of {cands} (the pipeline must have reached p4).")
+                raise ValueError(
+                    f"Photogrammetry result has none of {cands} (the pipeline must have reached p4)."
+                )
             pick[k] = src
-        return (data[list(pick.values())]
-                .rename(columns={v: k for k, v in pick.items()})
-                .drop_duplicates(["frame", "target_id"])          # rows repeat per telescope
-                .dropna()
-                .sort_values(["t", "target_id"])
-                .reset_index(drop=True))
+        return (
+            data[list(pick.values())]
+            .rename(columns={v: k for k, v in pick.items()})
+            .drop_duplicates(["frame", "target_id"])  # rows repeat per telescope
+            .dropna()
+            .sort_values(["t", "target_id"])
+            .reset_index(drop=True)
+        )
 
     @staticmethod
     def _photo_config(photo_version: PhotogrammetryVersion) -> PhotogrammetryConfig:
-        """The photogrammetry config the photogrammetry version ran with."""
+        """Return the photogrammetry config the photogrammetry version ran with."""
         meta = photo_version.metadata
-        return PhotogrammetryConfig(meta["config_file"], camera_model=meta.get("camera_model"))
+        return PhotogrammetryConfig(
+            meta["config_file"], camera_model=meta.get("camera_model")
+        )
 
     @classmethod
     def _mount_rotation(cls, photo_version: PhotogrammetryVersion) -> np.ndarray:
-        """Camera mount correction [z, y, x] deg the photogrammetry version ran with (its metadata), else the one
-        of its config (versions stored before the key existed)."""
+        """Return the camera mount correction [z, y, x] deg of the photogrammetry version.
+
+        From the version's metadata, else the one of its config (versions stored before the key existed).
+        """
         mount = photo_version.metadata.get("mount_rotation_zyx_deg")
         if mount is None:
             mount = cls._photo_config(photo_version).mount_rotation_zyx_deg
@@ -260,8 +320,17 @@ class BOCKAnalysis:
         D = np.zeros(5)
         d = np.asarray(cfg.distortion_coeffs, dtype=float).ravel()[:5]
         D[: len(d)] = d
-        return dict(fx=K[0, 0], fy=K[1, 1], cx=K[0, 2], cy=K[1, 2],
-                    k1=D[0], k2=D[1], p1=D[2], p2=D[3], k3=D[4])
+        return dict(
+            fx=K[0, 0],
+            fy=K[1, 1],
+            cx=K[0, 2],
+            cy=K[1, 2],
+            k1=D[0],
+            k2=D[1],
+            p1=D[2],
+            p2=D[3],
+            k3=D[4],
+        )
 
     @staticmethod
     def _camera_of(photo_version: PhotogrammetryVersion) -> str | None:
@@ -275,8 +344,11 @@ class BOCKAnalysis:
         """Object, version name, or None (latest stored version)."""
         if photo_version is None or isinstance(photo_version, str):
             photo = PhotogrammetryAnalysis(self.flight)
-            photo_version = (photo.get_latest_version() if photo_version is None
-                             else photo.load_version(photo_version))
+            photo_version = (
+                photo.get_latest_version()
+                if photo_version is None
+                else photo.load_version(photo_version)
+            )
             if photo_version is None:
                 raise FileNotFoundError(
                     f"No photogrammetry version in {photo.photogrammetry_dir} -- run "
@@ -307,7 +379,9 @@ class BOCKAnalysis:
         figures : dict[str, matplotlib.figure.Figure] | None
             Name -> figure, saved as ``figures/<name>.png``.
         """
-        version_name = version_name or datetime.datetime.now().strftime("rev_%Y%m%d_%H%M%S")
+        version_name = version_name or datetime.datetime.now().strftime(
+            "rev_%Y%m%d_%H%M%S"
+        )
         path = self.bock_dir / version_name
         path.mkdir(parents=True, exist_ok=True)
         stored = {}
@@ -319,42 +393,60 @@ class BOCKAnalysis:
             else:
                 df.to_csv(path / f"{stem}.csv", index=keep_index)
             stored[stem] = df
-        meta = {"version_name": version_name, "flight_name": self.flight_path.name, **(metadata or {})}
-        (path / "metadata.json").write_text(json.dumps(meta, indent=1, default=_to_json))
+        meta = {
+            "version_name": version_name,
+            "flight_name": self.flight_path.name,
+            **(metadata or {}),
+        }
+        (path / "metadata.json").write_text(
+            json.dumps(meta, indent=1, default=_to_json)
+        )
         if figures:
             (path / "figures").mkdir(exist_ok=True)
             for name, fig in figures.items():
-                fig.savefig(path / "figures" / f"{name}.png", dpi=150, bbox_inches="tight")
+                fig.savefig(
+                    path / "figures" / f"{name}.png", dpi=150, bbox_inches="tight"
+                )
         logger.info(f"Saved BOCK version '{version_name}' to {path}")
         return BOCKVersion(version_name, path, stored, meta)
 
     def list_versions(self) -> list[str]:
+        """Return the saved BOCK versions, oldest first."""
         if not self.bock_dir.exists():
             return []
-        return sorted(p.name for p in self.bock_dir.glob("rev_*")
-                      if not p.name.startswith(".") and (p / "metadata.json").exists())
+        return sorted(
+            p.name
+            for p in self.bock_dir.glob("rev_*")
+            if not p.name.startswith(".") and (p / "metadata.json").exists()
+        )
 
     def load_version(self, version_name: str) -> BOCKVersion:
+        """Load the BOCK version ``version_name``."""
         path = self.bock_dir / version_name
         if not (path / "metadata.json").exists():
             raise KeyError(f"Version '{version_name}' not found in {self.bock_dir}")
         tables = {}
         for f in sorted(path.iterdir()):
-            if f.name.startswith("."):  # macOS "._*" AppleDouble files on external drives
+            if f.name.startswith(
+                "."
+            ):  # macOS "._*" AppleDouble files on external drives
                 continue
             if f.suffix == ".parquet":
                 tables[f.stem] = pd.read_parquet(f)
             elif f.suffix == ".csv":
                 tables[f.stem] = pd.read_csv(f)
-        return BOCKVersion(version_name, path, tables, json.loads((path / "metadata.json").read_text()))
+        return BOCKVersion(
+            version_name, path, tables, json.loads((path / "metadata.json").read_text())
+        )
 
     def get_latest_version(self) -> BOCKVersion | None:
+        """Return the latest BOCK version, or None if there is none."""
         versions = self.list_versions()
         return self.load_version(versions[-1]) if versions else None
 
 
 def _to_json(v):
-    """json default: numpy scalars / arrays, paths, anything else as str."""
+    """Json default: numpy scalars / arrays, paths, anything else as str."""
     if isinstance(v, np.generic):
         return v.item()
     if isinstance(v, np.ndarray):

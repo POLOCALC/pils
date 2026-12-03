@@ -140,7 +140,9 @@ def detect_inclinometer_type_from_config(dirpath: Path) -> str | None:
         'imx5', 'kernel', or None if not found.
     """
     # Find config file - could be in dirpath or parent (aux folder)
-    config_files = [p for p in dirpath.glob("*_config.yml") if not p.name.startswith(".")]
+    config_files = [
+        p for p in dirpath.glob("*_config.yml") if not p.name.startswith(".")
+    ]
 
     if not config_files:
         return None
@@ -202,14 +204,20 @@ def detect_inclinometer_type_from_files(dirpath: Path) -> str:
         'imx5', 'kernel', 'legacy' (2022-2023 pickles) or 'unknown'.
     """
     # Check for IMX-5 files (CSV format with INC_ prefix)
-    imx5_ins_files = [p for p in [*dirpath.glob("*_INC_ins.csv"), *dirpath.glob("IMX5*_ins.csv")]
-                      if not p.name.startswith(".")]   # skip macOS ._ files
+    imx5_ins_files = [
+        p
+        for p in [*dirpath.glob("*_INC_ins.csv"), *dirpath.glob("IMX5*_ins.csv")]
+        if not p.name.startswith(".")
+    ]  # skip macOS ._ files
     if imx5_ins_files:
         return "imx5"
 
     # Check for Kernel files (binary INC.bin format, or INC_<time>.bin)
-    kernel_files = [p for p in [*dirpath.glob("*_INC.bin"), *dirpath.glob("*_INC_*.bin")]
-                    if not p.name.startswith(".")]
+    kernel_files = [
+        p
+        for p in [*dirpath.glob("*_INC.bin"), *dirpath.glob("*_INC_*.bin")]
+        if not p.name.startswith(".")
+    ]
     if kernel_files:
         return "kernel"
 
@@ -274,9 +282,15 @@ class IMX5Inclinometer:
         self.logpath = logpath
 
         # Find IMX-5 files (*_INC_*.csv, or IMX5-Sensors_*_*.csv in newer acquisitions)
-        self.ins_path = self._find_file("*_INC_ins.csv") or self._find_file("IMX5*_ins.csv")
-        self.imu_path = self._find_file("*_INC_imu.csv") or self._find_file("IMX5*_imu.csv")
-        self.inl2_path = self._find_file("*_INC_inl2.csv") or self._find_file("IMX5*_inl2.csv")
+        self.ins_path = self._find_file("*_INC_ins.csv") or self._find_file(
+            "IMX5*_ins.csv"
+        )
+        self.imu_path = self._find_file("*_INC_imu.csv") or self._find_file(
+            "IMX5*_imu.csv"
+        )
+        self.inl2_path = self._find_file("*_INC_inl2.csv") or self._find_file(
+            "IMX5*_inl2.csv"
+        )
 
         self.data = {}  # Main attitude data
 
@@ -293,8 +307,11 @@ class IMX5Inclinometer:
         Optional[str]
             Path to first matching file, or None if not found.
         """
-        files = sorted(f for f in glob.glob(os.path.join(self.dirpath, pattern))
-                       if not os.path.basename(f).startswith("."))   # skip macOS ._ files
+        files = sorted(
+            f
+            for f in glob.glob(os.path.join(self.dirpath, pattern))
+            if not os.path.basename(f).startswith(".")
+        )  # skip macOS ._ files
         return files[0] if files else None
 
     def load_ins(self) -> None:
