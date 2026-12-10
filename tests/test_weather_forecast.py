@@ -145,3 +145,119 @@ def test_a_run_writes_forecast_json_in_its_folder(monkeypatch, tmp_path):
         and saved["files"] == ["so_pwv_forecast.png"]
         and "[TIME] all" in saved["log"]
     )
+
+
+# -- a past window: the models against the measurements --------------------------------
+
+
+def test_a_past_window_is_checked():
+    assert fc._past_window(f, None, None) is None
+    assert fc._past_window(f, "2025-11-27", "2025-12-13") == (
+        "2025-11-27",
+        "2025-12-13",
+    )
+    for start, end, said in [
+        ("2025-11-27", None, "both"),
+        ("27/11/2025", "2025-12-13", "YYYY-MM-DD"),
+        ("2025-12-13", "2025-11-27", "after it ends"),
+        ("2025-11-27", "2999-01-01", "before today"),
+    ]:
+        with pytest.raises(ValueError, match=said):
+            fc._past_window(f, start, end)
+
+
+def test_scores_compare_each_model_with_the_measurements():
+    dt = pd.date_range("2025-12-01 06:00", periods=6, freq="h")  # site time
+    pwv = pd.DataFrame(
+        {
+            "dt": dt,
+            "pwv_so_shifted": [1.0, 1.0, 3.0, np.nan, 1.0, 1.0],
+            "Combined_med": [1.5, 1.5, 1.5, 1.5, 1.5, 1.5],
+            "GFS_med": [1.0, 1.0, 3.0, 2.0, 1.0, 1.0],
+            "ECMWF_med": np.nan,
+        }
+    )
+    s = fc._scores(f, pwv, ["GFS", "ECMWF"])
+    json.dumps(s, allow_nan=False)
+    c = s["Combined"]
+    # 5 hours with both: +0.5 four times, -1.5 once
+    assert c["hours"] == 5 and c["bias"] == pytest.approx(0.1)
+    assert c["rms"] == pytest.approx(np.sqrt((4 * 0.25 + 2.25) / 5), abs=1e-3)
+    assert c["median_abs"] == 0.5
+    # flight hours 08-17: 08:00 (3.0 measured), 10:00, 11:00; under 2 mm: 2 of 3 agree
+    assert c["flight_hours"] == 3 and c["same_side"]["2"] == pytest.approx(
+        2 / 3, abs=1e-3
+    )
+    assert s["GFS"]["bias"] == 0 and s["GFS"]["same_side"]["2"] == 1
+    assert s["ECMWF"] == {"hours": 0}  # no ECMWF then (before 2024)
+
+
+def test_a_past_window_runs_on_the_archive_and_puts_the_settings_back(
+    monkeypatch, tmp_path
+):
+    pwv, wind = _frames()
+    before = {
+        n: getattr(f, n)
+        for n in (
+            "FORECAST_URL",
+            "CACHE_DIR",
+            "USE_APEX_PAGE_RADIOMETER",
+            "EXTERNAL_FORECASTS",
+            "fetch_history",
+        )
+    }
+    seen = {}
+
+    def run():
+        seen.update(
+            url=f.FORECAST_URL,
+            cache=f.CACHE_DIR,
+            window=(f.START_DATE, f.END_DATE),
+            history=f.fetch_history("gfs", {}),
+            page=f.USE_APEX_PAGE_RADIOMETER,
+            external=f.EXTERNAL_FORECASTS,
+        )
+        f.RESULTS["wind"] = wind
+        return pwv, {"flags": {}}
+
+    monkeypatch.setattr(f, "run", run)
+    r = fc.run_forecast(
+        tmp_path / "out", tmp_path / "cache", "2025-11-27", "2025-12-13"
+    )
+    assert seen["url"] == fc.HISTORICAL_URL and seen["window"] == (
+        "2025-11-27",
+        "2025-12-13",
+    )
+    assert seen["history"] is None and seen["page"] is False and seen["external"] == {}
+    # its own downloads, not the forecast's cache (whose APEX stretch it would replace)
+    assert seen["cache"] != str((tmp_path / "cache").resolve())
+    assert not __import__("os").path.exists(seen["cache"])  # removed after
+    after = {n: getattr(f, n) for n in before}
+    assert after == before and f.START_DATE is None and f.END_DATE is None
+    assert r["window"] == {"start": "2025-11-27", "end": "2025-12-13", "past": True}
+    assert (
+        set(r["scores"]) == {"Combined", "GFS", "ECMWF"}
+        and r["scores"]["GFS"]["hours"] == 2
+    )
+    saved = json.loads((tmp_path / "out" / fc.RESULT).read_text())
+    assert saved["scores"] == r["scores"]
+
+
+def test_the_command_takes_a_past_window(monkeypatch, tmp_path, capsys):
+    got = {}
+
+    def run_forecast(out, cache, start, end):
+        got.update(out=out, start=start, end=end)
+        return {"pwv": [1, 2]}
+
+    monkeypatch.setattr(fc, "run_forecast", run_forecast)
+    assert (
+        fc.main(
+            ["--out", str(tmp_path), "--start", "2025-11-27", "--end", "2025-12-13"]
+        )
+        == 0
+    )
+    assert got == {"out": str(tmp_path), "start": "2025-11-27", "end": "2025-12-13"}
+    monkeypatch.undo()
+    assert fc.main(["--out", str(tmp_path), "--start", "2025-11-27"]) == 1
+    assert "both its start and its end" in capsys.readouterr().err

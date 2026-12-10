@@ -9,7 +9,15 @@ measured PWV, the wind with the go/no-go, the flyable periods and the files writ
 Times are UTC (ISO 8601, ``Z``); the script works in the site's local time
 (``so_pwv_forecast.TZ``, Chile).
 
+A past window (``start`` and ``end``, before today) compares the models with what APEX
+measured, e.g. over a campaign: the models' values for those days come from Open-Meteo's
+archive of past forecasts (:data:`HISTORICAL_URL`), uncorrected (the corrections are fitted
+on the last weeks only), and ``forecast.json`` adds how far each was from the measurements
+(``scores``). These are the models' same-day values, not what they forecast days before.
+Open-Meteo has ECMWF's from 2024 on: the windows before have GFS alone.
+
     python -m pils.weather --out DIR [--cache DIR]
+    python -m pils.weather --out DIR --start 2025-11-27 --end 2025-12-13
 """
 
 from __future__ import annotations
@@ -26,6 +34,8 @@ from typing import Any
 
 FORMAT = 1  # of forecast.json: bumped when a reader would misread a newer one
 RESULT = "forecast.json"
+# Open-Meteo's archive of past forecasts: the live address serves the last 3 months only
+HISTORICAL_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 
 
 class _Tee(io.TextIOBase):
@@ -44,7 +54,12 @@ class _Tee(io.TextIOBase):
             s.flush()
 
 
-def run_forecast(out: Path | str, cache: Path | str | None = None) -> dict[str, Any]:
+def run_forecast(
+    out: Path | str,
+    cache: Path | str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict[str, Any]:
     """Run the forecast in ``out`` and write ``out/forecast.json``; return what it holds.
 
     Parameters
@@ -55,6 +70,13 @@ def run_forecast(out: Path | str, cache: Path | str | None = None) -> dict[str, 
         Where the downloads are kept between runs (the archived model runs, the APEX
         measurements): the first run downloads weeks of them, the next ones what is new.
         The script's own default (``SO_PWV_CACHE`` or ``~/so_pwv_cache``) without it.
+        Not used for a past window, which downloads its days in a folder of its own: the
+        script's cache keeps one stretch of APEX measurements, the last weeks', and an
+        older window would replace it.
+    start, end : str, optional
+        A past window, ``YYYY-MM-DD`` at the site, both days included, ``end`` before
+        today: the models against the measurements then (see the module's description).
+        Without them, the forecast from 2 days ago to a week ahead.
 
     Returns
     -------
@@ -63,6 +85,9 @@ def run_forecast(out: Path | str, cache: Path | str | None = None) -> dict[str, 
 
     Raises
     ------
+    ValueError
+        When ``start``/``end`` are not a past window (one without the other, not dates,
+        ``start`` after ``end``, ``end`` today or later).
     RuntimeError
         When there is no forecast (no model could be downloaded).
     """
@@ -73,31 +98,137 @@ def run_forecast(out: Path | str, cache: Path | str | None = None) -> dict[str, 
 
     from pils.weather import so_pwv_forecast as f
 
+    past = _past_window(f, start, end)
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    if cache is not None:
+    if cache is not None and not past:
         f.CACHE_DIR = str(Path(cache).resolve())
-    f.START_DATE = f.END_DATE = None  # the window follows today, each run
+    f.START_DATE, f.END_DATE = past or (None, None)  # None: the window follows today
     f._AUTO.clear()
     log = io.StringIO()
     here = os.getcwd()
     started = datetime.now(UTC)
     try:
         os.chdir(out)
-        with contextlib.redirect_stdout(_Tee(log, sys.stdout)):
+        with (
+            contextlib.redirect_stdout(_Tee(log, sys.stdout)),
+            _past_settings(f, past is not None),
+        ):
             pwv, system = f.run()
     finally:
         os.chdir(here)
         plt.close("all")
+    window = (f.START_DATE, f.END_DATE)  # the days the script ran for
+    if past:
+        f.START_DATE = f.END_DATE = None
+        f._AUTO.clear()
     if pwv is None or system is None or not len(pwv):
         raise RuntimeError("No forecast for the window:\n" + log.getvalue()[-2000:])
     result = _result(
         f, pwv, system, f.RESULTS.get("wind"), started, out, log.getvalue()
     )
+    result["window"] = {"start": window[0], "end": window[1], "past": bool(past)}
+    if past:
+        result["models_from"] = "Open-Meteo's archive of past forecasts, uncorrected"
+        result["scores"] = _scores(f, pwv, result["models"])
     tmp = out / (RESULT + ".tmp")
     tmp.write_text(json.dumps(result, allow_nan=False))
     tmp.replace(out / RESULT)
     return result
+
+
+def _past_window(f: Any, start: str | None, end: str | None) -> tuple[str, str] | None:
+    """Check a past window: ``(start, end)`` as ``YYYY-MM-DD``, or None for the forecast."""
+    if start is None and end is None:
+        return None
+    if start is None or end is None:
+        raise ValueError("A past window needs both its start and its end")
+    try:
+        a, b = (datetime.strptime(d, "%Y-%m-%d").date() for d in (start, end))
+    except ValueError as e:
+        raise ValueError(f"Dates are YYYY-MM-DD: {e}") from None
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(ZoneInfo(f.TZ)).date()
+    if a > b:
+        raise ValueError(f"The window starts ({a}) after it ends ({b})")
+    if b >= today:
+        raise ValueError(f"A past window ends before today ({today}, at the site)")
+    return a.isoformat(), b.isoformat()
+
+
+@contextlib.contextmanager
+def _past_settings(f: Any, past: bool) -> Any:
+    """For a past window, the script's settings changed while it runs, and put back.
+
+    The models from the archive of past forecasts; no corrections (the archived runs they
+    are fitted on are the last weeks'); no live APEX page nor APEX's own forecast (today's);
+    the downloads in a folder of their own, removed after.
+    """
+    if not past:
+        yield
+        return
+    import tempfile
+
+    names = (
+        "FORECAST_URL",
+        "CACHE_DIR",
+        "USE_APEX_PAGE_RADIOMETER",
+        "EXTERNAL_FORECASTS",
+        "fetch_history",
+    )
+    saved = {n: getattr(f, n) for n in names}
+    with tempfile.TemporaryDirectory(prefix="pils-weather-") as tmp:
+        f.FORECAST_URL = HISTORICAL_URL
+        f.CACHE_DIR = tmp
+        f.USE_APEX_PAGE_RADIOMETER = False
+        f.EXTERNAL_FORECASTS = {}
+        f.fetch_history = lambda model, cfg: None
+        try:
+            yield
+        finally:
+            for n, v in saved.items():
+                setattr(f, n, v)
+
+
+def _scores(f: Any, pwv: Any, models: list[str]) -> dict[str, Any]:
+    """How far each model, and their combination, was from the measured PWV.
+
+    For each: the hours with both, the mean difference (model - measured, mm), its rms and
+    the median of its size, and over the flight hours (site time) the share of those where
+    the model and the measurement are on the same side of each threshold.
+    """
+    import numpy as np
+
+    measured = pwv["pwv_so_shifted"] if "pwv_so_shifted" in pwv else None
+    hour = pwv["dt"].dt.hour
+    flying = (hour >= f.FLIGHT_HOURS[0]) & (hour <= f.FLIGHT_HOURS[1])
+    out: dict[str, Any] = {}
+    for name in ["Combined", *models]:
+        col = f"{name}_med"
+        if measured is None or col not in pwv:
+            continue
+        both = pwv[col].notna() & measured.notna()
+        d = (pwv[col] - measured)[both].to_numpy(dtype=float)
+        if not len(d):
+            out[name] = {"hours": 0}
+            continue
+        fly = both & flying
+        agree = {
+            f"{x:g}": _num(((pwv[col] < x) == (measured < x))[fly].mean())
+            if fly.any()
+            else None
+            for x in f.THRESHOLDS_MM
+        }
+        out[name] = {
+            "hours": len(d),
+            "bias": _num(d.mean()),
+            "rms": _num(np.sqrt((d**2).mean())),
+            "median_abs": _num(np.median(np.abs(d))),
+            "flight_hours": int(fly.sum()),
+            "same_side": agree,
+        }
+    return out
 
 
 def _num(v: Any, digits: int = 3) -> float | None:
@@ -249,7 +380,7 @@ def _periods(flags: list[Any], times: list[str]) -> list[dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``python -m pils.weather --out DIR [--cache DIR]``: 0 when the forecast was written."""
+    """``python -m pils.weather --out DIR [--cache DIR] [--start D --end D]``: 0 when written."""
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -261,9 +392,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Folder for forecast.json, the plots and the report",
     )
     parser.add_argument("--cache", help="Folder kept between runs for the downloads")
+    parser.add_argument(
+        "--start", help="A past window's first day, YYYY-MM-DD at the site"
+    )
+    parser.add_argument("--end", help="Its last day, before today")
     args = parser.parse_args(argv)
     try:
-        result = run_forecast(args.out, args.cache)
+        result = run_forecast(args.out, args.cache, args.start, args.end)
     except Exception as e:  # noqa: BLE001 - said, and the exit code tells the caller
         print(f"pils weather: {e}", file=sys.stderr)
         return 1
