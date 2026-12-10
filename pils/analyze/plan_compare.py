@@ -277,3 +277,68 @@ def compare(
                 },
             }
     return out
+
+
+def planned_pointings(planned_dir: str | Path) -> dict[str, Any]:
+    """Return what a planned flight points at, as STOUT records a flight's pointings.
+
+    The primary is the planned flight's telescope and wafer (its schedule row); the
+    secondaries are the telescopes that join it (the run's ``secondary`` table of the
+    same revision, status ``joined``), each with the wafer it points. The LAT is
+    planned as one detector table (e.g. ``LAT-MF``), not as a tube: it is given
+    as its whole tube, the tube left to choose. Returns ``{"pointings": [...] (stout
+    form, None if the plan says nothing), "revision": str, "notes": [str]}``; raises
+    ValueError if ``planned_dir`` is not a planned flight.
+    """
+    from pils.integrations.stout import pointings as stout_pointings
+
+    planned_dir = Path(planned_dir)
+    plan = _latest(planned_dir / layout.PROC_FOLDER / "plan")
+    if plan is None:
+        raise ValueError(f"{planned_dir} is not a planned flight (no proc/plan)")
+    meta = store.read_manifest(plan).get("metadata") or {}
+    row = meta.get("row") or {}
+    notes: list[str] = []
+    entries: list[dict[str, Any]] = []
+
+    def entry(telescope: Any, wafer: Any, role: str) -> dict[str, Any] | None:
+        name = str(telescope or "").strip()
+        if not name:
+            return None
+        if name.lower() == "lat":
+            notes.append(
+                f"The plan points the LAT at {wafer or 'its focal plane'}: choose its tube"
+            )
+            return {"telescope": "LAT", "target": "tube", "role": role}
+        out = {"telescope": name, "role": role}
+        if str(wafer or "").strip():
+            out["wafer"] = str(wafer).strip()
+        return out
+
+    primary = entry(row.get("telescope"), row.get("wafer"), "primary")
+    if primary:
+        entries.append(primary)
+
+    # The run's joins, of the same revision as the planned flight
+    run_plan = planned_dir.parents[1] / layout.PROC_FOLDER / "plan" / plan.name
+    flight = str(meta.get("flight") or row.get("flight") or "")
+    if not (run_plan / "secondary.parquet").is_file():
+        notes.append(f"No joins recorded with the plan ({plan.name})")
+    elif flight:
+        joins = store.read_columns(run_plan, "secondary", None)
+        if {"flight", "status", "telescope"} <= set(joins.columns):
+            joined = joins.filter(
+                (pl.col("flight").cast(pl.Utf8) == flight)
+                & (pl.col("status") == "joined")
+            )
+            for r in joined.iter_rows(named=True):
+                found = entry(r.get("telescope"), r.get("wafer"), "secondary")
+                if found:
+                    entries.append(found)
+
+    try:
+        pointings = stout_pointings.normalize_pointings(entries)
+    except ValueError as e:  # a name STOUT does not know: said, nothing proposed
+        notes.append(f"The plan's telescopes are not STOUT's: {e}")
+        pointings = None
+    return {"pointings": pointings, "revision": plan.name, "notes": notes}
