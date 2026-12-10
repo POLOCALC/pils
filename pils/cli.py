@@ -68,6 +68,35 @@ def _lab(args: argparse.Namespace) -> int:
     return 0
 
 
+def power_target(
+    meta: dict[str, Any], telescope: str | None, wafer_slot: str | None
+) -> tuple[str, str]:
+    """Return the telescope and wafer slot of ``pils power``: those given, else the flight's.
+
+    What is not given comes from the flight's primary pointing (STOUT), when it is one wafer
+    of a SAT; given a telescope other than the primary's, the wafer must be given too.
+    Raises ValueError, saying what to give, when the pointing does not answer.
+    """
+    if telescope and wafer_slot:
+        return telescope, wafer_slot
+    from pils.integrations.stout import pointings as stout_pointings
+
+    name = meta.get("flight_name", "the flight")
+    first = stout_pointings.primary(meta.get("pointings"))
+    if first is None:
+        raise ValueError(f"{name} has no primary pointing recorded: give -t and -w")
+    label = stout_pointings.describe_entry(first)
+    if telescope and telescope.lower() != first["telescope"].lower():
+        raise ValueError(f"{name} pointed {label}, not {telescope}: give -w too")
+    if first.get("target") != "wafer" or not first.get("wafer"):
+        raise ValueError(f"{name} pointed {label}, not one wafer: give -t and -w")
+    if not first["telescope"].lower().startswith("satp"):
+        raise ValueError(
+            f"{name} pointed {label}: the power is of a SAT's wafer, give -t and -w"
+        )
+    return telescope or first["telescope"].lower(), wafer_slot or first["wafer"]
+
+
 def _power(args: argparse.Namespace) -> int:
     from pils.analyze.power import PowerAnalysis
     from pils.flight import Flight
@@ -78,6 +107,14 @@ def _power(args: argparse.Namespace) -> int:
     if meta is None:
         print(f"Flight {args.flight} not found", file=sys.stderr)
         return 1
+    try:
+        args.telescope, args.wafer_slot = power_target(
+            meta, args.telescope, args.wafer_slot
+        )
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    print(f"{args.flight}: {args.telescope} {args.wafer_slot}")
     flight = Flight(meta)
     sensors_dir = Path(meta["aux_data_folder_path"]) / "sensors"
     sensors = ["adc", "inclinometer", "gps"]
@@ -291,8 +328,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     power = sub.add_parser("power", help="Expected power on telescope detectors")
     power.add_argument("flight", help="Flight name, e.g. flight_20251201_1515")
-    power.add_argument("-t", "--telescope", required=True)
-    power.add_argument("-w", "--wafer-slot", required=True)
+    power.add_argument(
+        "-t", "--telescope", help="e.g. satp1; default: the flight's primary pointing"
+    )
+    power.add_argument(
+        "-w", "--wafer-slot", help="e.g. ws0; default: the flight's primary pointing"
+    )
     power.add_argument(
         "-s", "--bandpass", default="gab", help="Detector setting: gab or SO"
     )

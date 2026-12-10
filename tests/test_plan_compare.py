@@ -172,3 +172,75 @@ def test_what_cannot_be_compared(flights, tmp_path):
         compare(flown, flown)
     out = compare(tmp_path / "nothing", planned)
     assert out["problems"] == ["The flight has no azel/SATP3 (pils package)."]
+
+
+# -- what a planned flight points at, for STOUT's pointings -------------------------------
+
+
+def _plan(tmp_path, row, flight="13", joins=None):
+    planned = tmp_path / "plans" / "run" / "flights" / "plan_20261128_0900"
+    store.save_version(
+        planned / "proc" / "plan",
+        REV,
+        {"telescope": pl.DataFrame({"timestamp": [T0]})},
+        {"row": row, "flight": flight},
+        kind="flight_plan",
+    )
+    if joins is not None:
+        store.save_version(
+            tmp_path / "plans" / "run" / "proc" / "plan", REV, {"secondary": joins}, {}
+        )
+    return planned
+
+
+JOINS = pl.DataFrame(
+    {
+        "flight": [13, 13, 13, 14],
+        "telescope": ["satp2", "satp3", "LAT", "satp3"],
+        "status": ["skipped", "joined", "skipped", "joined"],
+        "wafer": ["", "ws2", "", "ws0"],
+    }
+)
+
+
+def test_planned_pointings_primary_and_joins(tmp_path):
+    from pils.analyze.plan_compare import planned_pointings
+
+    planned = _plan(tmp_path, {"telescope": "satp1", "wafer": "ws0"}, joins=JOINS)
+    found = planned_pointings(planned)
+    assert found["pointings"] == [
+        {"telescope": "SATp1", "target": "wafer", "wafer": "ws0", "role": "primary"},
+        {"telescope": "SATp3", "target": "wafer", "wafer": "ws2", "role": "secondary"},
+    ]
+    assert found["revision"] == REV and found["notes"] == []
+
+
+def test_planned_pointings_lat_is_a_tube_to_choose(tmp_path):
+    from pils.analyze.plan_compare import planned_pointings
+
+    planned = _plan(
+        tmp_path, {"telescope": "LAT", "wafer": "LAT-MF"}, joins=JOINS.head(0)
+    )
+    found = planned_pointings(planned)
+    assert found["pointings"] == [
+        {"telescope": "LAT", "target": "tube", "role": "primary"}
+    ]
+    assert "choose its tube" in found["notes"][0]
+
+
+def test_planned_pointings_without_joins_or_wafer(tmp_path):
+    from pils.analyze.plan_compare import planned_pointings
+
+    planned = _plan(tmp_path, {"telescope": "satp3", "wafer": ""})
+    found = planned_pointings(planned)
+    assert found["pointings"] == [
+        {"telescope": "SATp3", "target": "wafer", "role": "primary"}
+    ]
+    assert "No joins" in found["notes"][0]
+
+
+def test_planned_pointings_of_a_folder_that_is_not_a_plan(tmp_path):
+    from pils.analyze.plan_compare import planned_pointings
+
+    with pytest.raises(ValueError, match="not a planned flight"):
+        planned_pointings(tmp_path)

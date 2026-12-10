@@ -265,3 +265,22 @@ def test_cli_unknown_flight(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Q.QuickLook, "from_flight", raise_lookup)
     assert main(["quicklook", "flight_x", "--output-dir", str(tmp_path)]) == 1
     assert "not in STOUT" in capsys.readouterr().err
+
+
+def test_the_flight_section_says_the_pointings(flight_dir, tmp_path):
+    from pils.analyze.quicklook.common import Section
+
+    info = flight_info_from_path(flight_dir)
+    info["pointings"] = [
+        {"telescope": "SATp3", "wafer": "ws0", "role": "primary"},
+        {"telescope": "LAT", "tube": "i1", "role": "secondary"},
+    ]
+    section = Section("Flight")
+    Q.QuickLook(info, output_dir=tmp_path)._flight_section(section)
+    assert "| Pointings | SATp3 ws0, LAT i1 |" in "\n".join(section.lines)
+    # Not recorded: no line
+    section = Section("Flight")
+    Q.QuickLook(flight_info_from_path(flight_dir), output_dir=tmp_path)._flight_section(
+        section
+    )
+    assert "Pointings" not in "\n".join(section.lines)

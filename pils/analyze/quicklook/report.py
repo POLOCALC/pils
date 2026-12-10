@@ -43,6 +43,15 @@ logger = get_logger(__name__)
 # -- the report ----------------------------------------------------------------
 
 
+def _pointings(pointings: Any) -> str | None:
+    """Return a flight's pointings in a few words ("SATp1 ws0, SATp3 ws3"); None if not recorded."""
+    if not pointings:
+        return None
+    from pils.integrations.stout import pointings as stout_pointings
+
+    return stout_pointings.describe(pointings) or None
+
+
 class _WarningCollector(logging.Handler):
     """Collects the pils warnings logged while the data load."""
 
@@ -226,6 +235,7 @@ class QuickLook(QuickLookGNSSMixin):
             ("Frequency (GHz)", extra.get("frequency")),
             ("Payload id", info.get("payload_id")),
             ("Flight plan", extra.get("flight_plan")),
+            ("Pointings", _pointings(info.get("pointings"))),
             ("Notes", extra.get("notes")),
             ("Drone folder", info.get("drone_data_folder_path")),
             ("Aux folder", info.get("aux_data_folder_path")),

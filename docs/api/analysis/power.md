@@ -25,7 +25,12 @@ version.power_data   # timestamp, expected_det_power_pw, drone_power_pw, ...
 
 ```bash
 pils power flight_20251201_1515 -t satp1 -w ws0
+pils power flight_20261128_1210          # the flight's primary pointing (STOUT)
 ```
+
+Without `-t`/`-w`, the telescope and wafer slot are the flight's primary
+pointing as recorded in STOUT, when it is one wafer of a SAT. A full focal
+plane, a LAT tube or a flight with no pointing recorded needs them given.
 
 Results: one revision per run in `flight_dir/proc/power/SATP1_ws0/rev_*/`
 (telescope and wafer slot), with `manifest.json`, `power_data.parquet` and

@@ -7,6 +7,9 @@ in :func:`_module`); everything else asks it here.
   names, flight_/plan_/rev_ names in UTC, the flights in campaigns/ and
   field_tests/). STOUT owns it; pils analyses what is in it and never spells
   it itself (``from pils.integrations.stout import layout``).
+* :data:`pointings` is ``stout.pointings``: what a flight pointed at
+  (telescopes, wafers, LAT tubes, CLASS mounts), checked and stored as STOUT
+  records it.
 * The other functions read STOUT's database: each returns data, or raises
   :class:`StoutUnavailable` when STOUT is not installed
   (:func:`is_available` tells which before asking).
@@ -65,6 +68,9 @@ def __getattr__(name: str) -> Any:
     # ``layout``: stout.data_layout, imported on first use
     if name == "layout":
         return _module("stout.data_layout")
+    # ``pointings``: stout.pointings (a flight's telescopes and wafers), on first use
+    if name == "pointings":
+        return _module("stout.pointings")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
