@@ -36,7 +36,7 @@ dependencies = [
     "telemetry-parser>=0.1.0",
     "pyarrow>=14.0.0",
     # The camera (pils.sensors.camera, loaded with pils.flight) opens videos and images
-    # and reads the Alvium log with them
+    # and reads the Alvium log with them; the SO PWV forecast (pils.weather) uses pandas too
     "opencv-python-headless>=4.6.0",
     "pandas>=2.0",
     # AES of the Matrice 400 flight record (.txt of the remote controller's app),
@@ -90,6 +90,8 @@ pils = [
 [tool.ruff]
 line-length = 88
 target-version = "py311"
+# The SO PWV forecast, kept as its author wrote it (so a newer version can replace it)
+extend-exclude = ["pils/weather/so_pwv_forecast.py"]
 
 [tool.ruff.lint]
 select = [
