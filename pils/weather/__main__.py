@@ -1,4 +1,4 @@
-"""``python -m pils.weather --out DIR [--cache DIR]`` (see :mod:`pils.weather.forecast`)."""
+"""``python -m pils.weather --out DIR [--cache DIR] [--start D --end D]`` (see :mod:`pils.weather.forecast`)."""
 
 import sys
 
