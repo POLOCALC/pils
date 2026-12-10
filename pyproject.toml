@@ -35,6 +35,10 @@ dependencies = [
     "ahrs>=0.3.0",
     "telemetry-parser>=0.1.0",
     "pyarrow>=14.0.0",
+    # The camera (pils.sensors.camera, loaded with pils.flight) opens videos and images
+    # and reads the Alvium log with them
+    "opencv-python-headless>=4.6.0",
+    "pandas>=2.0",
     # AES of the Matrice 400 flight record (.txt of the remote controller's app),
     # which PILS decodes itself (pils.drones.dji.m400.txtlog)
     "cryptography>=41.0",
