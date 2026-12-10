@@ -8,6 +8,17 @@ import pytest
 
 from pils.flight import Flight
 
+# The tests' .mp4 are not real videos: the camera opens them through a fake capture
+pytestmark = pytest.mark.usefixtures("fake_video")
+
+
+def _alvium_frames(flight_dir, n):
+    """The Alvium frames, converted to png, in the flight's proc/images."""
+    images = flight_dir / "proc" / "images"
+    images.mkdir(parents=True)
+    for i in range(n):
+        (images / f"frame_{i:06d}.png").write_bytes(b"png")
+
 
 class TestCameraFlightIntegration:
     """Test suite for Camera integration with Flight class."""
@@ -75,6 +86,7 @@ class TestCameraFlightIntegration:
 [2024-11-20 14:30:15.323] INFO: Saving frame frame_0003.raw
 """
         log_file.write_text(log_content)
+        _alvium_frames(tmp_path, 3)
 
         return {
             "aux_data_folder_path": str(aux_data),
@@ -329,6 +341,7 @@ class TestCameraFlightSyncIntegration:
 [2024-11-20 14:30:15.323] INFO: Saving frame frame_0003.raw
 """
         log_file.write_text(log_content)
+        _alvium_frames(tmp_path, 3)
 
         # Create sensors folder with GPS data
         sensors_dir = aux_data / "sensors"

@@ -23,7 +23,9 @@ logger = get_logger(__name__)
 # build; on macOS a local build (cargo build --release in sst-rust-ekf) copied
 # to rust-ekf_macos is used instead.
 _EKF_BIN_DIR = Path(__file__).parent / "bin"
-_EKF_BINARY_PATH = _EKF_BIN_DIR / ("rust-ekf_macos" if sys.platform == "darwin" else "rust-ekf")
+_EKF_BINARY_PATH = _EKF_BIN_DIR / (
+    "rust-ekf_macos" if sys.platform == "darwin" else "rust-ekf"
+)
 _EKF_DEFAULT_CONFIG = _EKF_BIN_DIR / "config.yaml"
 
 # Arrow IPC schemas for IMU and photogrammetry data

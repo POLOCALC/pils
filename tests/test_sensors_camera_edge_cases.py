@@ -1,11 +1,23 @@
 """Edge case and error handling tests for Camera sensor module."""
 
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import polars as pl
 import pytest
 
 from pils.sensors.camera import Camera
+
+from .conftest import alvium_flight
+
+# The tests' .mp4 are not real videos: the camera opens them through a fake capture
+pytestmark = pytest.mark.usefixtures("fake_video")
+
+THREE_SAMPLES = [
+    {"timestamp_ms": 0, "gyro": [0, 0, 0], "accl": [0, 0, 9.8]},
+    {"timestamp_ms": 10, "gyro": [0, 0, 0], "accl": [0, 0, 9.8]},
+    {"timestamp_ms": 20, "gyro": [0, 0, 0], "accl": [0, 0, 9.8]},
+]
 
 
 class TestCameraErrorHandling:
@@ -15,7 +27,7 @@ class TestCameraErrorHandling:
         """Test that non-existent path raises FileNotFoundError."""
         camera = Camera("/nonexistent/path/to/camera", use_photogrammetry=False)
 
-        with pytest.raises(FileNotFoundError, match="Camera data path does not exist"):
+        with pytest.raises(FileNotFoundError, match="Camera path does not exist"):
             camera.load_data()
 
     def test_empty_directory_raises_error(self, tmp_path):
@@ -25,9 +37,7 @@ class TestCameraErrorHandling:
 
         camera = Camera(empty_dir, use_photogrammetry=False)
 
-        with pytest.raises(
-            FileNotFoundError, match="No video files or log files found"
-        ):
+        with pytest.raises(FileNotFoundError, match="No recognised camera data found"):
             camera.load_data()
 
     def test_photogrammetry_nonexistent_csv(self, tmp_path):
@@ -61,13 +71,11 @@ class TestCameraErrorHandling:
         # No video files, no log files in directory
         camera = Camera(camera_dir, use_photogrammetry=False)
 
-        with pytest.raises(
-            FileNotFoundError, match="No video files or log files found"
-        ):
+        with pytest.raises(FileNotFoundError, match="No recognised camera data found"):
             camera.load_data()
 
-    def test_corrupted_telemetry_data_raises_error(self, tmp_path):
-        """Test that corrupted telemetry data raises an error."""
+    def test_corrupted_telemetry_gives_no_rows_but_the_video(self, tmp_path, caplog):
+        """Corrupted telemetry: no IMU rows, a warning, and the video still streams."""
         camera_dir = tmp_path / "camera"
         camera_dir.mkdir()
 
@@ -84,9 +92,12 @@ class TestCameraErrorHandling:
             mock_parser.Parser.side_effect = Exception("Corrupted telemetry data")
 
             camera = Camera(camera_dir, use_photogrammetry=False)
+            camera.load_data()
 
-            with pytest.raises(Exception, match="Corrupted telemetry data"):
-                camera.load_data()
+        df, model = camera.data
+        assert model == "sony" and df.is_empty()
+        assert camera.capture is not None
+        assert any("Corrupted telemetry data" in r.message for r in caplog.records)
 
     def test_malformed_photogrammetry_csv(self, tmp_path):
         """Test photogrammetry CSV with missing required columns."""
@@ -139,9 +150,7 @@ class TestCameraEdgeCases:
 
         with patch("pils.sensors.camera.telemetry_parser") as mock_parser:
             mock_parser_inst = Mock()
-            mock_parser_inst.normalized_imu.return_value = [
-                {"timestamp_ms": 0, "gyro": [0, 0, 0], "accl": [0, 0, 9.8]}
-            ]
+            mock_parser_inst.normalized_imu.return_value = THREE_SAMPLES
             mock_parser.Parser.return_value = mock_parser_inst
 
             with (
@@ -154,10 +163,11 @@ class TestCameraEdgeCases:
                 camera = Camera(camera_dir, use_photogrammetry=False)
                 camera.load_data()
 
-                # Should successfully load (uses first video file)
+                # Should successfully load (one video file)
                 df, model = camera.data
                 assert model == "sony"
-                assert len(df) == 1
+                assert len(df) == 3
+                assert Path(camera.capture.path).parent == camera_dir
 
     def test_multiple_log_files_uses_first(self, tmp_path):
         """Test that when multiple log files exist, first is used."""
@@ -177,9 +187,7 @@ class TestCameraEdgeCases:
 
         with patch("pils.sensors.camera.telemetry_parser") as mock_parser:
             mock_parser_inst = Mock()
-            mock_parser_inst.normalized_imu.return_value = [
-                {"timestamp_ms": 0, "gyro": [0, 0, 0], "accl": [0, 0, 9.8]}
-            ]
+            mock_parser_inst.normalized_imu.return_value = THREE_SAMPLES
             mock_parser.Parser.return_value = mock_parser_inst
 
             with (
@@ -192,9 +200,10 @@ class TestCameraEdgeCases:
                 camera = Camera(camera_dir, use_photogrammetry=False)
                 camera.load_data()
 
-                # Should successfully load with first log file
+                # Should successfully load with the first log file (by name)
                 df, model = camera.data
                 assert model == "sony"
+                assert camera.logpath.name == "log_001.log"
 
     def test_mixed_case_extensions(self, tmp_path):
         """Test various mixed case file extensions."""
@@ -212,9 +221,7 @@ class TestCameraEdgeCases:
 
         with patch("pils.sensors.camera.telemetry_parser") as mock_parser:
             mock_parser_inst = Mock()
-            mock_parser_inst.normalized_imu.return_value = [
-                {"timestamp_ms": 0, "gyro": [0, 0, 0], "accl": [0, 0, 9.8]}
-            ]
+            mock_parser_inst.normalized_imu.return_value = THREE_SAMPLES
             mock_parser.Parser.return_value = mock_parser_inst
 
             with (
@@ -232,8 +239,7 @@ class TestCameraEdgeCases:
 
     def test_alvium_with_non_matching_lines(self, tmp_path):
         """Test Alvium log with some non-matching lines."""
-        camera_dir = tmp_path / "alvium"
-        camera_dir.mkdir()
+        camera_dir = alvium_flight(tmp_path, 3)
 
         log_file = camera_dir / "alvium.log"
         log_content = """[2024-11-20 14:30:15.123] INFO: Camera started
@@ -258,8 +264,7 @@ class TestCameraEdgeCases:
 
     def test_alvium_empty_log_after_filtering(self, tmp_path):
         """Test Alvium log with no matching frame lines."""
-        camera_dir = tmp_path / "alvium"
-        camera_dir.mkdir()
+        camera_dir = alvium_flight(tmp_path, 1)
 
         log_file = camera_dir / "alvium.log"
         log_content = """[2024-11-20 14:30:15.123] INFO: Camera started
@@ -277,8 +282,8 @@ class TestCameraEdgeCases:
         assert len(df) == 0
         assert model == "alvium"
 
-    def test_sony_telemetry_with_single_sample(self, tmp_path):
-        """Test Sony telemetry with only one IMU sample."""
+    def test_sony_telemetry_with_single_sample(self, tmp_path, caplog):
+        """One IMU sample is no orientation: no rows, and a warning saying why."""
         camera_dir = tmp_path / "camera"
         camera_dir.mkdir()
 
@@ -309,12 +314,10 @@ class TestCameraEdgeCases:
                 camera.load_data()
 
                 df, model = camera.data
-                assert len(df) == 1
-                assert model == "sony"
-                # Should have all columns even with one sample
-                assert "roll" in df.columns
-                assert "pitch" in df.columns
-                assert "yaw" in df.columns
+                assert model == "sony" and df.is_empty()
+                assert any(
+                    "Not enough IMU samples" in r.message for r in caplog.records
+                )
 
     def test_sony_telemetry_zero_dt_handles_gracefully(self, tmp_path):
         """Test Sony telemetry with identical timestamps (zero dt)."""
@@ -386,8 +389,8 @@ class TestCameraEdgeCases:
 class TestCameraLogging:
     """Test logging behavior for warnings and errors."""
 
-    def test_sony_missing_log_logs_warning(self, tmp_path, caplog):
-        """Test that missing Sony log file logs a warning."""
+    def test_sony_missing_log_says_so(self, tmp_path):
+        """A Sony video without the session's log: the error says the log is missing."""
         camera_dir = tmp_path / "camera"
         camera_dir.mkdir()
 
@@ -396,27 +399,21 @@ class TestCameraLogging:
 
         camera = Camera(camera_dir, use_photogrammetry=False)
 
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(FileNotFoundError, match="No log file found for Sony"):
             camera.load_data()
 
-        # Should have logged warning before raising error
-        assert any("No log file found" in record.message for record in caplog.records)
-
-    def test_alvium_missing_log_logs_warning(self, tmp_path, caplog):
-        """Test that missing Alvium log file logs a warning."""
+    def test_alvium_missing_log_says_so(self, tmp_path):
+        """No video and no Alvium log: the error says what was expected."""
         camera_dir = tmp_path / "alvium"
         camera_dir.mkdir()
 
         camera = Camera(camera_dir, use_photogrammetry=False)
 
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(FileNotFoundError, match="Alvium log"):
             camera.load_data()
 
-        # Should have logged warning
-        assert any("No log file found" in record.message for record in caplog.records)
-
-    def test_telemetry_parsing_error_logs_error(self, tmp_path, caplog):
-        """Test that telemetry parsing errors are logged."""
+    def test_telemetry_parsing_error_logs_a_warning(self, tmp_path, caplog):
+        """A telemetry parsing error is logged; the video still loads."""
         camera_dir = tmp_path / "camera"
         camera_dir.mkdir()
 
@@ -432,11 +429,9 @@ class TestCameraLogging:
             mock_parser.Parser.side_effect = RuntimeError("Parse failed")
 
             camera = Camera(camera_dir, use_photogrammetry=False)
+            camera.load_data()
 
-            with pytest.raises(RuntimeError):
-                camera.load_data()
-
-            # Should have logged error
+            # Should have logged it
             assert any(
                 "Failed to parse Sony telemetry" in record.message
                 for record in caplog.records
@@ -457,8 +452,7 @@ class TestAlviumFrameTimestampsLog:
     )
 
     def load(self, tmp_path, text):
-        camera_dir = tmp_path / "camera"
-        camera_dir.mkdir()
+        camera_dir = alvium_flight(tmp_path, 3)
         (camera_dir / "20261128_154152_alvium.log").write_text(text)
         camera = Camera(camera_dir, use_photogrammetry=False)
         camera.load_data()

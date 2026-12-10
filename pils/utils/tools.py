@@ -139,7 +139,7 @@ def read_alvium_log_time(keyphrase: str | None, logfile: str | Path) -> pl.DataF
                     # the time-zone offset
                     dt = datetime.datetime.strptime(
                         match.group(1), "%Y-%m-%d %H:%M:%S.%f"
-                    ).replace(tzinfo=datetime.timezone.utc)
+                    ).replace(tzinfo=datetime.UTC)
                     old.append(
                         {"timestamp": dt.timestamp(), "frame_num": int(match.group(2))}
                     )
@@ -154,8 +154,6 @@ def read_alvium_log_time(keyphrase: str | None, logfile: str | Path) -> pl.DataF
     return pl.from_dicts(data, infer_schema_length=None).with_columns(
         pl.col("timestamp").cast(pl.Float64), pl.col("frame_num").cast(pl.Int64)
     )
-
-
 
 
 def drop_nan_and_zero_cols(df: pl.DataFrame) -> pl.DataFrame:

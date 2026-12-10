@@ -98,13 +98,15 @@ class PathLoader:
         all_flights = self.load_all_flights()
 
         campaign_flights = [
-            flight for flight in all_flights
+            flight
+            for flight in all_flights
             if flight.get("campaign_name") == campaign_name
         ]
 
-        logger.info(f"Found {len(campaign_flights)} flights for campaign '{campaign_name}'")
+        logger.info(
+            f"Found {len(campaign_flights)} flights for campaign '{campaign_name}'"
+        )
         return campaign_flights
-
 
     def load_single_flight(
         self, flight_id: str | None = None, flight_name: str | None = None

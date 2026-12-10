@@ -8,6 +8,11 @@ import pytest
 
 from pils.sensors.camera import Camera
 
+from .conftest import alvium_flight
+
+# The tests' .mp4 are not real videos: the camera opens them through a fake capture
+pytestmark = pytest.mark.usefixtures("fake_video")
+
 
 class TestCameraPhotogrammetryMode:
     """Test suite for photogrammetry mode."""
@@ -285,9 +290,8 @@ class TestCameraAlviumMode:
 
     @pytest.fixture
     def alvium_log(self, tmp_path):
-        """Create Alvium log file."""
-        camera_dir = tmp_path / "alvium_camera"
-        camera_dir.mkdir()
+        """Create Alvium log file (and its frames, in the flight's proc/images)."""
+        camera_dir = alvium_flight(tmp_path)
 
         log_file = camera_dir / "alvium.log"
         log_content = """[2024-11-20 14:30:15.123] INFO: Saving frame frame_0001.raw
@@ -415,8 +419,7 @@ class TestCameraCaseInsensitiveExtensions:
 
     def test_lowercase_log_extension(self, tmp_path):
         """Test that .log files (lowercase) are detected."""
-        camera_dir = tmp_path / "alvium"
-        camera_dir.mkdir()
+        camera_dir = alvium_flight(tmp_path, 1)
 
         log_file = camera_dir / "alvium.log"
         log_file.write_text(
