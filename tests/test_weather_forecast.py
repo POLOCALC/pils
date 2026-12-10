@@ -63,6 +63,10 @@ def _frames():
             "ws10": 5.0,
             "ws_layer_max": [10, 25, 25, 10, 10, 10],
             "gust_layer_max": 15.0,
+            "t_0": -3.0,
+            "ws10_lo2": 1.0,
+            "ws10_hi2": 9.0,
+            "gust_layer_max_med": 14.0,
             "flyable": [True, False, False, True, True, True],
             "flyable_84": [True, False, False, True, True, False],
         }
@@ -111,6 +115,14 @@ def test_the_result_holds_the_forecast_in_utc(tmp_path):
         {"start": "2026-12-10T06:00:00Z", "last": "2026-12-10T07:00:00Z", "hours": 2},
     ]
     assert w["hours"][1]["ws_max"] == 25 and w["hours"][1]["flyable"] is False
+    # The free air and the ensemble's spread, for a day's distributions
+    h = w["hours"][0]
+    assert (h["t_0m"], h["ws10_lo2"], h["ws10_hi2"], h["gust_max_med"]) == (
+        -3,
+        1,
+        9,
+        14,
+    )
     assert r["files"] == ["so_pwv_forecast.png", "so_reports/so_flight_report_x.pdf"]
 
 

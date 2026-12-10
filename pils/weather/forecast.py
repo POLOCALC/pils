@@ -4,7 +4,8 @@ The forecast itself is :mod:`pils.weather.so_pwv_forecast`, kept as its author w
 script with its settings at the top, which writes its plots and its flight-day report in the
 current folder and its downloads in ``CACHE_DIR``. :func:`run_forecast` runs it in a given
 folder and writes ``forecast.json`` there: the hourly PWV forecast with its bands and the
-measured PWV, the wind with the go/no-go, the flyable periods and the files written.
+measured PWV, the wind with the go/no-go (at each height, with the ensemble's spread and the
+free-air temperature, for a day's distributions), the flyable periods and the files written.
 
 Times are UTC (ISO 8601, ``Z``); the script works in the site's local time
 (``so_pwv_forecast.TZ``, Chile).
@@ -155,6 +156,13 @@ def run_forecast(
     return result
 
 
+# The wind ensemble's quantiles kept in forecast.json, as <name>_<lo2|lo1|med|hi1|hi2>
+WIND_SPREAD = {
+    "ws10": "ws10",
+    "gust10": "gust10",
+    "ws_layer_max": "ws_max",
+    "gust_layer_max": "gust_max",
+}
 MAX_AHEAD_DAYS = 15  # the models reach ~16 days ahead
 MAX_BACK_DAYS = (
     60  # a forecast window's start: the live models serve the last ~3 months
@@ -434,6 +442,14 @@ def _result(
             "flyable_84": "flyable_84",
             **{f"ws_{h}": f"ws_{h}m" for h in f.WIND_HEIGHTS_AGL},
             **{f"gust_{h}": f"gust_{h}m" for h in f.WIND_HEIGHTS_AGL},
+            # The free air above the site, and the ensemble's spread (for a day's distributions)
+            "t_0": "t_0m",
+            **{f"t_{h}": f"t_{h}m" for h in f.WIND_HEIGHTS_AGL},
+            **{
+                f"{var}_{q}": f"{name}_{q}"
+                for var, name in WIND_SPREAD.items()
+                for q in ("lo2", "lo1", "med", "hi1", "hi2")
+            },
         }
         rows = _rows(f, wind, wcols)
         key = "flyable_84" if "flyable_84" in wind else "flyable"
