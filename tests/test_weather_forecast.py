@@ -150,20 +150,123 @@ def test_a_run_writes_forecast_json_in_its_folder(monkeypatch, tmp_path):
 # -- a past window: the models against the measurements --------------------------------
 
 
-def test_a_past_window_is_checked():
-    assert fc._past_window(f, None, None) is None
-    assert fc._past_window(f, "2025-11-27", "2025-12-13") == (
-        "2025-11-27",
-        "2025-12-13",
+def _at(monkeypatch, when):
+    """The site's clock at ``when`` (site time)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    t = datetime.fromisoformat(when).replace(tzinfo=ZoneInfo(f.TZ))
+    monkeypatch.setattr(fc, "_site_today", lambda _f: t)
+
+
+def test_a_window_is_checked(monkeypatch):
+    _at(monkeypatch, "2026-12-10T21:00")
+    assert fc._window(f, None, None) == (None, False)
+    # ending before today: the past against the measurements
+    assert fc._window(f, "2025-11-27", "2025-12-13") == (
+        ("2025-11-27", "2025-12-13"),
+        True,
+    )
+    # ending today or later: a forecast over those days
+    assert fc._window(f, "2026-12-12", "2026-12-20") == (
+        ("2026-12-12", "2026-12-20"),
+        False,
+    )
+    assert fc._window(f, "2026-12-08", "2026-12-25") == (
+        ("2026-12-08", "2026-12-25"),
+        False,
     )
     for start, end, said in [
         ("2025-11-27", None, "both"),
         ("27/11/2025", "2025-12-13", "YYYY-MM-DD"),
         ("2025-12-13", "2025-11-27", "after it ends"),
-        ("2025-11-27", "2999-01-01", "before today"),
+        ("2026-12-12", "2026-12-26", "15 days ahead: the window ends by 2026-12-25"),
+        ("2026-09-01", "2026-12-12", "60 days back at most"),
     ]:
         with pytest.raises(ValueError, match=said):
-            fc._past_window(f, start, end)
+            fc._window(f, start, end)
+
+
+def test_the_detailed_day_is_the_next_flight_day(monkeypatch):
+    _at(monkeypatch, "2026-12-10T09:00")  # today's flight hours (08-17) still to come
+    assert fc._report_day(f, None, False, None) == "2026-12-10"
+    _at(monkeypatch, "2026-12-10T17:30")  # over: tomorrow
+    assert fc._report_day(f, None, False, None) == "2026-12-11"
+    # in a window: its first day if later, its last if earlier
+    assert fc._report_day(f, ("2026-12-14", "2026-12-20"), False, None) == "2026-12-14"
+    assert (
+        fc._report_day(f, ("2026-12-14", "2026-12-20"), False, "2026-12-16")
+        == "2026-12-16"
+    )
+    with pytest.raises(ValueError, match="outside the window"):
+        fc._report_day(f, ("2026-12-14", "2026-12-20"), False, "2026-12-21")
+    with pytest.raises(ValueError, match="before today"):
+        fc._report_day(f, None, False, "2026-12-09")
+    with pytest.raises(ValueError, match="not for a past window"):
+        fc._report_day(f, ("2025-11-27", "2025-12-13"), True, "2025-11-28")
+    assert fc._report_day(f, ("2025-11-27", "2025-12-13"), True, None) is None
+
+
+def test_the_detailed_days_files(tmp_path):
+    reports = tmp_path / "so_reports"
+    reports.mkdir()
+    for name in (
+        "report_pwv_2026-12-11.png",
+        "so_flight_report_2026-12-11.pdf",
+        "report_pwv_2026-12-12.png",
+    ):
+        (reports / name).write_bytes(b"x")
+    assert fc._report(tmp_path, "2026-12-11") == {
+        "day": "2026-12-11",
+        "files": {
+            "pwv": "so_reports/report_pwv_2026-12-11.png",
+            "pdf": "so_reports/so_flight_report_2026-12-11.pdf",
+        },
+    }
+    assert (
+        fc._report(tmp_path, "2026-12-13") is None
+        and fc._report(tmp_path, None) is None
+    )
+
+
+def test_a_forecast_window_runs_on_the_cache_with_its_day(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    _at(monkeypatch, "2026-12-10T21:00")
+    pwv, wind = _frames()
+    seen = {}
+
+    def run():
+        seen.update(
+            window=(f.START_DATE, f.END_DATE),
+            day=f.REPORT_DATE,
+            cache=f.CACHE_DIR,
+            url=f.FORECAST_URL,
+        )
+        f.RESULTS["wind"] = wind
+        Path("so_reports").mkdir()
+        Path("so_reports/report_wind_2026-12-14.png").write_bytes(b"png")
+        return pwv, {"flags": {}}
+
+    url, report_date = f.FORECAST_URL, f.REPORT_DATE
+    monkeypatch.setattr(f, "run", run)
+    r = fc.run_forecast(
+        tmp_path / "out", tmp_path / "cache", "2026-12-12", "2026-12-20", "2026-12-14"
+    )
+    assert seen == {
+        "window": ("2026-12-12", "2026-12-20"),
+        "day": "2026-12-14",
+        "cache": str((tmp_path / "cache").resolve()),  # the forecast's own downloads
+        "url": url,  # the live models
+    }
+    assert r["window"] == {"start": "2026-12-12", "end": "2026-12-20", "past": False}
+    assert r["report"] == {
+        "day": "2026-12-14",
+        "files": {"wind": "so_reports/report_wind_2026-12-14.png"},
+    }
+    assert "scores" not in r
+    # put back: the next run follows today, its day the script's own
+    assert f.START_DATE is None and f.END_DATE is None and f.REPORT_DATE == report_date
 
 
 def test_scores_compare_each_model_with_the_measurements():
@@ -246,8 +349,8 @@ def test_a_past_window_runs_on_the_archive_and_puts_the_settings_back(
 def test_the_command_takes_a_past_window(monkeypatch, tmp_path, capsys):
     got = {}
 
-    def run_forecast(out, cache, start, end):
-        got.update(out=out, start=start, end=end)
+    def run_forecast(out, cache, start, end, day):
+        got.update(out=out, start=start, end=end, day=day)
         return {"pwv": [1, 2]}
 
     monkeypatch.setattr(fc, "run_forecast", run_forecast)
@@ -257,7 +360,14 @@ def test_the_command_takes_a_past_window(monkeypatch, tmp_path, capsys):
         )
         == 0
     )
-    assert got == {"out": str(tmp_path), "start": "2025-11-27", "end": "2025-12-13"}
+    assert got == {
+        "out": str(tmp_path),
+        "start": "2025-11-27",
+        "end": "2025-12-13",
+        "day": None,
+    }
+    assert fc.main(["--out", str(tmp_path), "--day", "2026-12-11"]) == 0
+    assert got["day"] == "2026-12-11"
     monkeypatch.undo()
     assert fc.main(["--out", str(tmp_path), "--start", "2025-11-27"]) == 1
     assert "both its start and its end" in capsys.readouterr().err

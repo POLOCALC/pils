@@ -9,14 +9,19 @@ measured PWV, the wind with the go/no-go, the flyable periods and the files writ
 Times are UTC (ISO 8601, ``Z``); the script works in the site's local time
 (``so_pwv_forecast.TZ``, Chile).
 
-A past window (``start`` and ``end``, before today) compares the models with what APEX
+A window (``start``, ``end``) sets the days: up to 15 days ahead for a forecast, and
+``day`` the day of its detailed plots and flight-day report (by default the next flight day:
+today until its flight hours end, then tomorrow).
+
+A past window (ending before today) compares the models with what APEX
 measured, e.g. over a campaign: the models' values for those days come from Open-Meteo's
 archive of past forecasts (:data:`HISTORICAL_URL`), uncorrected (the corrections are fitted
 on the last weeks only), and ``forecast.json`` adds how far each was from the measurements
 (``scores``). These are the models' same-day values, not what they forecast days before.
 Open-Meteo has ECMWF's from 2024 on: the windows before have GFS alone.
 
-    python -m pils.weather --out DIR [--cache DIR]
+    python -m pils.weather --out DIR [--cache DIR] [--day D]
+    python -m pils.weather --out DIR --start 2026-12-12 --end 2026-12-20 --day 2026-12-14
     python -m pils.weather --out DIR --start 2025-11-27 --end 2025-12-13
 """
 
@@ -59,6 +64,7 @@ def run_forecast(
     cache: Path | str | None = None,
     start: str | None = None,
     end: str | None = None,
+    day: str | None = None,
 ) -> dict[str, Any]:
     """Run the forecast in ``out`` and write ``out/forecast.json``; return what it holds.
 
@@ -74,9 +80,15 @@ def run_forecast(
         script's cache keeps one stretch of APEX measurements, the last weeks', and an
         older window would replace it.
     start, end : str, optional
-        A past window, ``YYYY-MM-DD`` at the site, both days included, ``end`` before
-        today: the models against the measurements then (see the module's description).
-        Without them, the forecast from 2 days ago to a week ahead.
+        The window, ``YYYY-MM-DD`` at the site, both days included. Ending today or later:
+        a forecast over those days (up to :data:`MAX_AHEAD_DAYS` ahead, from at most
+        :data:`MAX_BACK_DAYS` back). Ending before today: the models against what was
+        measured then (see the module's description). Without them, the forecast from 2
+        days ago to a week ahead.
+    day : str, optional
+        The day of the detailed plots and the flight-day report (``YYYY-MM-DD``, in the
+        window). Without it, the next flight day: today until its flight hours end, then
+        tomorrow (or the window's first day, if later). Not for a past window.
 
     Returns
     -------
@@ -86,8 +98,9 @@ def run_forecast(
     Raises
     ------
     ValueError
-        When ``start``/``end`` are not a past window (one without the other, not dates,
-        ``start`` after ``end``, ``end`` today or later).
+        When ``start``/``end``/``day`` are not a window the forecast can have (one without
+        the other, not dates, ``start`` after ``end``, too far ahead or back, ``day``
+        outside the window or with a past one).
     RuntimeError
         When there is no forecast (no model could be downloaded).
     """
@@ -98,13 +111,16 @@ def run_forecast(
 
     from pils.weather import so_pwv_forecast as f
 
-    past = _past_window(f, start, end)
+    window, past = _window(f, start, end)
+    report_day = _report_day(f, window, past, day)
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     if cache is not None and not past:
         f.CACHE_DIR = str(Path(cache).resolve())
-    f.START_DATE, f.END_DATE = past or (None, None)  # None: the window follows today
+    f.START_DATE, f.END_DATE = window or (None, None)  # None: the window follows today
     f._AUTO.clear()
+    report_date = f.REPORT_DATE
+    f.REPORT_DATE = report_day
     log = io.StringIO()
     here = os.getcwd()
     started = datetime.now(UTC)
@@ -112,14 +128,15 @@ def run_forecast(
         os.chdir(out)
         with (
             contextlib.redirect_stdout(_Tee(log, sys.stdout)),
-            _past_settings(f, past is not None),
+            _past_settings(f, past),
         ):
             pwv, system = f.run()
     finally:
         os.chdir(here)
         plt.close("all")
-    window = (f.START_DATE, f.END_DATE)  # the days the script ran for
-    if past:
+        f.REPORT_DATE = report_date
+    ran = (f.START_DATE, f.END_DATE)  # the days the script ran for
+    if window:  # the next run follows today again
         f.START_DATE = f.END_DATE = None
         f._AUTO.clear()
     if pwv is None or system is None or not len(pwv):
@@ -127,7 +144,8 @@ def run_forecast(
     result = _result(
         f, pwv, system, f.RESULTS.get("wind"), started, out, log.getvalue()
     )
-    result["window"] = {"start": window[0], "end": window[1], "past": bool(past)}
+    result["window"] = {"start": ran[0], "end": ran[1], "past": past}
+    result["report"] = _report(out, report_day)
     if past:
         result["models_from"] = "Open-Meteo's archive of past forecasts, uncorrected"
         result["scores"] = _scores(f, pwv, result["models"])
@@ -137,24 +155,101 @@ def run_forecast(
     return result
 
 
-def _past_window(f: Any, start: str | None, end: str | None) -> tuple[str, str] | None:
-    """Check a past window: ``(start, end)`` as ``YYYY-MM-DD``, or None for the forecast."""
-    if start is None and end is None:
-        return None
-    if start is None or end is None:
-        raise ValueError("A past window needs both its start and its end")
-    try:
-        a, b = (datetime.strptime(d, "%Y-%m-%d").date() for d in (start, end))
-    except ValueError as e:
-        raise ValueError(f"Dates are YYYY-MM-DD: {e}") from None
+MAX_AHEAD_DAYS = 15  # the models reach ~16 days ahead
+MAX_BACK_DAYS = (
+    60  # a forecast window's start: the live models serve the last ~3 months
+)
+
+
+def _site_today(f: Any) -> Any:
     from zoneinfo import ZoneInfo
 
-    today = datetime.now(ZoneInfo(f.TZ)).date()
+    return datetime.now(ZoneInfo(f.TZ))
+
+
+def _date(text: str) -> Any:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError as e:
+        raise ValueError(f"Dates are YYYY-MM-DD: {e}") from None
+
+
+def _window(
+    f: Any, start: str | None, end: str | None
+) -> tuple[tuple[str, str] | None, bool]:
+    """Check a window: ``((start, end), past)``, or ``(None, False)`` for the usual one."""
+    from datetime import timedelta
+
+    if start is None and end is None:
+        return None, False
+    if start is None or end is None:
+        raise ValueError("A window needs both its start and its end")
+    a, b = _date(start), _date(end)
+    today = _site_today(f).date()
     if a > b:
         raise ValueError(f"The window starts ({a}) after it ends ({b})")
-    if b >= today:
-        raise ValueError(f"A past window ends before today ({today}, at the site)")
-    return a.isoformat(), b.isoformat()
+    if b < today:
+        return (a.isoformat(), b.isoformat()), True
+    if b > today + timedelta(days=MAX_AHEAD_DAYS):
+        raise ValueError(
+            f"The models reach {MAX_AHEAD_DAYS} days ahead: the window ends by "
+            f"{today + timedelta(days=MAX_AHEAD_DAYS)}"
+        )
+    if a < today - timedelta(days=MAX_BACK_DAYS):
+        raise ValueError(
+            f"A forecast's window starts {MAX_BACK_DAYS} days back at most "
+            f"({today - timedelta(days=MAX_BACK_DAYS)}); one ending before today compares the past"
+        )
+    return (a.isoformat(), b.isoformat()), False
+
+
+def _report_day(
+    f: Any, window: tuple[str, str] | None, past: bool, day: str | None
+) -> str | None:
+    """Return the day of the detailed plots: ``day`` checked, or the next flight day."""
+    from datetime import timedelta
+
+    if past:
+        if day is not None:
+            raise ValueError("The detailed day is a forecast's: not for a past window")
+        return None
+    now = _site_today(f)
+    if day is not None:
+        d = _date(day)
+        if window and not (_date(window[0]) <= d <= _date(window[1])):
+            raise ValueError(
+                f"The detailed day ({d}) is outside the window {window[0]} .. {window[1]}"
+            )
+        if not window and d < now.date():
+            raise ValueError(f"The detailed day ({d}) is before today")
+        return d.isoformat()
+    # today while its flight hours are still to come, then tomorrow
+    d = now.date() if now.hour < f.FLIGHT_HOURS[1] else now.date() + timedelta(days=1)
+    if window:
+        d = min(max(d, _date(window[0])), _date(window[1]))
+    return d.isoformat()
+
+
+# The flight-day report's files, by what they show (the script names them by the day)
+REPORT_FILES = {
+    "pwv": "report_pwv_{day}.png",
+    "wind": "report_wind_{day}.png",
+    "wind_hist": "report_wind_hist_{day}.png",
+    "pdf": "so_flight_report_{day}.pdf",
+    "md": "so_flight_report_{day}.md",
+}
+
+
+def _report(out: Path, day: str | None) -> dict[str, Any] | None:
+    """Return the detailed day's files written (under ``so_reports/``), or None."""
+    if day is None:
+        return None
+    files = {
+        kind: f"so_reports/{name.format(day=day)}"
+        for kind, name in REPORT_FILES.items()
+        if (out / "so_reports" / name.format(day=day)).is_file()
+    }
+    return {"day": day, "files": files} if files else None
 
 
 @contextlib.contextmanager
@@ -380,7 +475,7 @@ def _periods(flags: list[Any], times: list[str]) -> list[dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``python -m pils.weather --out DIR [--cache DIR] [--start D --end D]``: 0 when written."""
+    """``python -m pils.weather --out DIR [--cache DIR] [--start D --end D] [--day D]``: 0 when written."""
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -393,12 +488,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--cache", help="Folder kept between runs for the downloads")
     parser.add_argument(
-        "--start", help="A past window's first day, YYYY-MM-DD at the site"
+        "--start", help="The window's first day, YYYY-MM-DD at the site"
     )
-    parser.add_argument("--end", help="Its last day, before today")
+    parser.add_argument(
+        "--end", help="Its last day: before today, the past against the measurements"
+    )
+    parser.add_argument(
+        "--day", help="The day of the detailed plots (default: the next flight day)"
+    )
     args = parser.parse_args(argv)
     try:
-        result = run_forecast(args.out, args.cache, args.start, args.end)
+        result = run_forecast(args.out, args.cache, args.start, args.end, args.day)
     except Exception as e:  # noqa: BLE001 - said, and the exit code tells the caller
         print(f"pils weather: {e}", file=sys.stderr)
         return 1
